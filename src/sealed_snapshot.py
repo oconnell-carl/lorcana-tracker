@@ -23,12 +23,8 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from dotenv import load_dotenv
-
 from . import api as api_mod
 from . import database
-
-load_dotenv()
 
 log = logging.getLogger("lorcana.sealed_snapshot")
 

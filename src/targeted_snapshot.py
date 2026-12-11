@@ -35,12 +35,8 @@ import sys
 import time
 from datetime import UTC, datetime
 
-from dotenv import load_dotenv
-
 from . import api as api_mod
 from . import database
-
-load_dotenv()
 
 log = logging.getLogger("lorcana.targeted_snapshot")
 

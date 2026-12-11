@@ -37,5 +37,5 @@ Deterministic rules enforced by `pyproject.toml` and `tests/test_invariants.py`:
 
 ## Production story (D33)
 
-- **Where it runs:** Local web app (`python -m src.main`) plus daily scheduled snapshot and market-report runs on Carl's home NUC (`home-server`).
+- **Where it runs:** Local web app (`python -m src.main`) plus daily scheduled snapshot and market-report runs on a local home server.
 - **Deploy & error stream:** There is no public hosted web production or automated error-tracking service. CI (`ruff`, `mypy`, `pytest`, `python scripts/verify_runtime.py`) plus the daily market report output stand in as the late oracle.

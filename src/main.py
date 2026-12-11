@@ -4,7 +4,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,7 +14,6 @@ from . import database
 from . import sealed_snapshot as sealed_snapshot_mod
 from . import targeted_snapshot as targeted_snapshot_mod
 
-load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("lorcana.main")
 

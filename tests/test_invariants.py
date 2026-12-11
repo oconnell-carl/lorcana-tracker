@@ -3,8 +3,11 @@
 import ast
 import importlib
 import io
+import os
 import pathlib
 import re
+import subprocess
+import sys
 import tokenize
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -42,8 +45,8 @@ def _iter_python_files() -> list[pathlib.Path]:
     return files
 
 
-def _resolve_internal_imports(path: pathlib.Path) -> list[tuple[int, str]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _resolve_internal_imports_from_source(source: str, filename: str = "<memory>") -> list[tuple[int, str]]:
+    tree = ast.parse(source, filename=filename)
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -53,6 +56,9 @@ def _resolve_internal_imports(path: pathlib.Path) -> list[tuple[int, str]]:
                 else:
                     for alias in node.names:
                         found.append((node.lineno, alias.name.split(".")[0]))
+            elif node.module == "src":
+                for alias in node.names:
+                    found.append((node.lineno, alias.name.split(".")[0]))
             elif node.module and node.module.startswith("src."):
                 found.append((node.lineno, node.module.split(".")[1]))
         elif isinstance(node, ast.Import):
@@ -60,6 +66,10 @@ def _resolve_internal_imports(path: pathlib.Path) -> list[tuple[int, str]]:
                 if alias.name.startswith("src."):
                     found.append((node.lineno, alias.name.split(".")[1]))
     return found
+
+
+def _resolve_internal_imports(path: pathlib.Path) -> list[tuple[int, str]]:
+    return _resolve_internal_imports_from_source(path.read_text(encoding="utf-8"), filename=str(path))
 
 
 def test_no_lint_or_type_suppressions() -> None:
@@ -130,3 +140,49 @@ def test_sealed_snapshot_route_precedes_product_id_route() -> None:
     assert "/api/sealed/snapshot" in paths
     assert "/api/sealed/{product_id}" in paths
     assert paths.index("/api/sealed/snapshot") < paths.index("/api/sealed/{product_id}")
+
+
+def test_internal_import_resolver_catches_all_spellings() -> None:
+    samples = (
+        "from src.main import app",
+        "import src.main",
+        "import src.main as m",
+        "from . import main",
+        "from src import main",
+        "from src import main as m",
+    )
+    for sample in samples:
+        targets = [target for _lineno, target in _resolve_internal_imports_from_source(sample)]
+        assert targets == ["main"], f"Failed to detect internal import spelling: {sample!r}"
+
+
+def test_dotenv_loads_before_module_level_env_reads(tmp_path: pathlib.Path) -> None:
+    custom_db = tmp_path / "custom.db"
+    custom_base = "https://example.test"
+    (tmp_path / ".env").write_text(
+        f"LORCANA_DB_PATH={custom_db}\nRAPIDAPI_BASE_URL={custom_base}\n",
+        encoding="utf-8",
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("LORCANA_DB_PATH", "RAPIDAPI_BASE_URL", "RAPIDAPI_HOST", "RAPIDAPI_KEY")
+    }
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    code = (
+        "import src.snapshot, src.targeted_snapshot, src.sealed_snapshot, "
+        "src.database, src.api, src.market_report; "
+        "print(src.database.DB_PATH); "
+        "print(src.market_report.DB_PATH); "
+        "print(src.api.BASE_URL)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = proc.stdout.strip().splitlines()
+    assert lines == [str(custom_db), str(custom_db), custom_base]
