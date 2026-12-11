@@ -6,6 +6,7 @@ import io
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tokenize
@@ -157,18 +158,35 @@ def test_internal_import_resolver_catches_all_spellings() -> None:
 
 
 def test_dotenv_loads_before_module_level_env_reads(tmp_path: pathlib.Path) -> None:
+    repo_copy = tmp_path / "repo"
+    pkg_dir = repo_copy / "src"
+    pkg_dir.mkdir(parents=True)
+    for filename in (
+        "__init__.py",
+        "database.py",
+        "api.py",
+        "market_report.py",
+        "snapshot.py",
+        "targeted_snapshot.py",
+        "sealed_snapshot.py",
+    ):
+        shutil.copy2(REPO_ROOT / "src" / filename, pkg_dir / filename)
+
     custom_db = tmp_path / "custom.db"
     custom_base = "https://example.test"
-    (tmp_path / ".env").write_text(
+    (repo_copy / ".env").write_text(
         f"LORCANA_DB_PATH={custom_db}\nRAPIDAPI_BASE_URL={custom_base}\n",
         encoding="utf-8",
     )
-    env = {
+    foreign_cwd = tmp_path / "elsewhere"
+    foreign_cwd.mkdir()
+
+    base_env = {
         k: v
         for k, v in os.environ.items()
         if k not in ("LORCANA_DB_PATH", "RAPIDAPI_BASE_URL", "RAPIDAPI_HOST", "RAPIDAPI_KEY")
     }
-    env["PYTHONPATH"] = str(REPO_ROOT)
+    foreign_env = {**base_env, "PYTHONPATH": str(repo_copy)}
     code = (
         "import src.snapshot, src.targeted_snapshot, src.sealed_snapshot, "
         "src.database, src.api, src.market_report; "
@@ -176,13 +194,27 @@ def test_dotenv_loads_before_module_level_env_reads(tmp_path: pathlib.Path) -> N
         "print(src.market_report.DB_PATH); "
         "print(src.api.BASE_URL)"
     )
-    proc = subprocess.run(
+    foreign_proc = subprocess.run(
         [sys.executable, "-c", code],
-        cwd=str(tmp_path),
-        env=env,
+        cwd=str(foreign_cwd),
+        env=foreign_env,
         capture_output=True,
         text=True,
         check=True,
     )
-    lines = proc.stdout.strip().splitlines()
-    assert lines == [str(custom_db), str(custom_db), custom_base]
+    assert foreign_proc.stdout.strip().splitlines() == [str(custom_db), str(custom_db), custom_base]
+
+    override_env = {**foreign_env, "LORCANA_DB_PATH": "/override/path.db"}
+    override_proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(foreign_cwd),
+        env=override_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert override_proc.stdout.strip().splitlines() == [
+        "/override/path.db",
+        "/override/path.db",
+        custom_base,
+    ]
