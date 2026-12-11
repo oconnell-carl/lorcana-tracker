@@ -16,6 +16,7 @@ Prices, movers, or trends disagree with the Cardmarket/TCGPlayer source data or 
 ## Skip
 
 - Generated files, lockfiles and vendored code.
+- Style and formatting `ruff` already checks.
 - Local SQLite database files under `data/` (gitignored) and third-party CDN libraries referenced by `static/index.html`.
 
 ## Nits

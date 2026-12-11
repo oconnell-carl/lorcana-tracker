@@ -14,22 +14,15 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime, timezone
-
-from dotenv import load_dotenv
-
-load_dotenv()
+from datetime import UTC, datetime
 
 from . import api as api_mod
 from . import database
 
 log = logging.getLogger("lorcana.snapshot")
 
-# Free Lorcana API for card metadata (subtitles, etc.)
 LORCANA_API_URL = "https://api.lorcana-api.com/cards/all"
 
-# Free RapidAPI tier = 100 req/day. Each set page = 1 call.
-# 20 sets × ~1-2 pages each = ~30 calls. Keep budget for re-runs.
 DAILY_CALL_BUDGET = 95
 
 
@@ -61,7 +54,7 @@ def refresh_cards_and_prices(api: api_mod.CardmarketAPI, budget: Budget) -> int:
     sets = database.get_sets()
     total_cards = 0
     total_snapshots = 0
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
 
     for s in sets:
         cm_id = s["cardmarket_id"]
@@ -71,18 +64,16 @@ def refresh_cards_and_prices(api: api_mod.CardmarketAPI, budget: Budget) -> int:
         except api_mod.APIError as e:
             log.warning("API error for set %s: %s", cm_id, e)
             break
-        budget.spend(1)  # at least 1 call per set (may be more with pagination)
+        budget.spend(1)
 
         for card in cards:
             card["set_id"] = s["id"]
             card_id = database.upsert_card(card)
             total_cards += 1
 
-            # Store price snapshots from inline prices
             prices = card.get("prices", {})
             cm = prices.get("cardmarket")
             if cm and cm.get("lowest_near_mint") is not None:
-                # Use EU_only price if available (closer to English-only)
                 eu_price = cm.get("lowest_near_mint_EU_only")
                 price_to_store = eu_price if eu_price is not None else cm["lowest_near_mint"]
                 database.record_snapshot(
@@ -111,7 +102,7 @@ def refresh_cards_and_prices(api: api_mod.CardmarketAPI, budget: Budget) -> int:
                 )
                 total_snapshots += 1
 
-        time.sleep(0.5)  # courtesy delay between sets
+        time.sleep(0.5)
 
         if budget.used >= budget.limit:
             log.warning("Budget hit after set %s.", s.get("name"))
@@ -133,15 +124,12 @@ def enrich_card_names() -> int:
     Updates the `full_name` and `subtitle` columns on the cards table.
     The `name` column is left as the base character name.
     """
-    from .enrich_subtitles import run_enrichment
-    import io
-    import contextlib
 
-    # Capture log output from the enrichment module
+    from .enrich_subtitles import run_enrichment
+
     log.info("Enriching card names from lorcana-api.com...")
     try:
         run_enrichment(dry_run=False)
-        # Return approximate count (the function logs details)
         import sqlite3
         conn = sqlite3.connect(database.DB_PATH)
         count = conn.execute(
@@ -176,7 +164,6 @@ def main(argv=None) -> int:
             refresh_sets(api, budget)
         if do_all or args.cards or args.prices:
             refresh_cards_and_prices(api, budget)
-        # Always enrich names (free API, no rate limit)
         enrich_card_names()
     except RuntimeError as e:
         log.warning("Stopped early: %s", e)

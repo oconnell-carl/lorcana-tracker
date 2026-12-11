@@ -1,10 +1,12 @@
 """SQLite database layer for storing Lorcana card data and price snapshots."""
 
+import json as _json
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 DB_PATH = os.environ.get(
     "LORCANA_DB_PATH",
@@ -17,7 +19,7 @@ def _ensure_dir() -> None:
 
 
 @contextmanager
-def get_conn() -> Iterable[sqlite3.Connection]:
+def get_conn() -> Iterator[sqlite3.Connection]:
     _ensure_dir()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -29,10 +31,7 @@ def get_conn() -> Iterable[sqlite3.Connection]:
         conn.close()
 
 
-import json as _json
-
-
-def _add_column_if_missing(conn, table: str, column: str, definition: str) -> None:
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
     """Add a column to a table if it doesn't already exist (ALTER TABLE migration)."""
     cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
     if column not in cols:
@@ -120,22 +119,16 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_sealed_snap_date ON sealed_price_snapshots(snapshot_date);
             """
         )
-        # Migrations: add enriched price columns to price_snapshots
         _add_column_if_missing(conn, "price_snapshots", "avg_7d", "REAL")
         _add_column_if_missing(conn, "price_snapshots", "avg_30d", "REAL")
         _add_column_if_missing(conn, "price_snapshots", "available_items", "INTEGER")
         _add_column_if_missing(conn, "price_snapshots", "lowest_near_mint_raw", "REAL")
-        # Subtitle enrichment (from free Lorcana API)
         _add_column_if_missing(conn, "cards", "subtitle", "TEXT")
         _add_column_if_missing(conn, "cards", "full_name", "TEXT")
-        # Learned pages that contain priority-rarity cards (JSON list of ints)
         _add_column_if_missing(conn, "sets", "priority_pages", "TEXT")
 
 
-# --------------------------------------------------------------------------- #
-# Sets
-# --------------------------------------------------------------------------- #
-def get_learned_priority_pages(set_id: int) -> List[int]:
+def get_learned_priority_pages(set_id: int) -> list[int]:
     """Return pages we have observed to contain priority-rarity cards for a set.
 
     Learned at fetch time (record_priority_page). Empty list if nothing learned.
@@ -164,7 +157,7 @@ def record_priority_page(set_id: int, page: int) -> None:
         )
 
 
-def upsert_set(s: Dict[str, Any]) -> int:
+def upsert_set(s: dict[str, Any]) -> int:
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -182,7 +175,7 @@ def upsert_set(s: Dict[str, Any]) -> int:
                 "release_date": s.get("release_date"),
                 "card_count": s.get("card_count", 0),
                 "logo": s.get("logo"),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
             },
         )
         if cur.lastrowid and cur.rowcount == 1:
@@ -193,22 +186,19 @@ def upsert_set(s: Dict[str, Any]) -> int:
         return row["id"]
 
 
-def get_sets() -> List[Dict[str, Any]]:
+def get_sets() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM sets ORDER BY release_date DESC, name").fetchall()
         return [dict(r) for r in rows]
 
 
-def get_set(set_id: int) -> Optional[Dict[str, Any]]:
+def get_set(set_id: int) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM sets WHERE id=?", (set_id,)).fetchone()
         return dict(row) if row else None
 
 
-# --------------------------------------------------------------------------- #
-# Cards
-# --------------------------------------------------------------------------- #
-def upsert_card(c: Dict[str, Any]) -> int:
+def upsert_card(c: dict[str, Any]) -> int:
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -228,7 +218,7 @@ def upsert_card(c: Dict[str, Any]) -> int:
                 "image_url": c.get("image_url"),
                 "subtitle": c.get("subtitle"),
                 "full_name": c.get("full_name"),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
             },
         )
         if cur.lastrowid and cur.rowcount == 1:
@@ -240,7 +230,7 @@ def upsert_card(c: Dict[str, Any]) -> int:
         return row["id"]
 
 
-def get_cards_in_set(set_id: int) -> List[Dict[str, Any]]:
+def get_cards_in_set(set_id: int) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM cards WHERE set_id=? ORDER BY card_number", (set_id,)
@@ -248,13 +238,13 @@ def get_cards_in_set(set_id: int) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
-def get_card(card_id: int) -> Optional[Dict[str, Any]]:
+def get_card(card_id: int) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
         return dict(row) if row else None
 
 
-def search_cards(query: str, limit: int = 20) -> List[Dict[str, Any]]:
+def search_cards(query: str, limit: int = 20) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT c.*, s.name AS set_name FROM cards c "
@@ -265,18 +255,15 @@ def search_cards(query: str, limit: int = 20) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
-# --------------------------------------------------------------------------- #
-# Price snapshots
-# --------------------------------------------------------------------------- #
-def record_snapshot(card_id: int, source: str, price: Optional[float], currency: str,
-                    snapshot_date: Optional[str] = None,
-                    avg_7d: Optional[float] = None,
-                    avg_30d: Optional[float] = None,
-                    available_items: Optional[int] = None,
-                    lowest_near_mint_raw: Optional[float] = None) -> None:
+def record_snapshot(card_id: int, source: str, price: float | None, currency: str,
+                    snapshot_date: str | None = None,
+                    avg_7d: float | None = None,
+                    avg_30d: float | None = None,
+                    available_items: int | None = None,
+                    lowest_near_mint_raw: float | None = None) -> None:
     if price is None:
         return
-    snapshot_date = snapshot_date or datetime.now(timezone.utc).date().isoformat()
+    snapshot_date = snapshot_date or datetime.now(UTC).date().isoformat()
     with get_conn() as conn:
         conn.execute(
             """
@@ -294,7 +281,7 @@ def record_snapshot(card_id: int, source: str, price: Optional[float], currency:
         )
 
 
-def get_latest_prices(card_id: int) -> Dict[str, Dict[str, Any]]:
+def get_latest_prices(card_id: int) -> dict[str, dict[str, Any]]:
     """Return latest snapshot per source, e.g. {'cardmarket': {...}, 'tcgplayer': {...}}."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -311,30 +298,30 @@ def get_latest_prices(card_id: int) -> Dict[str, Dict[str, Any]]:
         return {r["source"]: dict(r) for r in rows}
 
 
-def get_history(card_id: int, source: Optional[str] = None, days: Optional[int] = None) -> List[Dict[str, Any]]:
+def get_history(card_id: int, source: str | None = None, days: int | None = None) -> list[dict[str, Any]]:
     sql = ("SELECT source, price, currency, snapshot_date, avg_7d, avg_30d, "
            "available_items, lowest_near_mint_raw "
            "FROM price_snapshots WHERE card_id=?")
-    params: List[Any] = [card_id]
+    params: list[Any] = [card_id]
     if source:
         sql += " AND source=?"
         params.append(source)
     if days:
         sql += " AND snapshot_date >= ?"
-        params.append((datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat())
+        params.append((datetime.now(UTC) - timedelta(days=days)).date().isoformat())
     sql += " ORDER BY snapshot_date ASC"
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
 
-def all_card_ids() -> List[int]:
+def all_card_ids() -> list[int]:
     with get_conn() as conn:
         rows = conn.execute("SELECT id FROM cards ORDER BY id").fetchall()
         return [r["id"] for r in rows]
 
 
-def get_rarities_in_set(set_id: int) -> List[str]:
+def get_rarities_in_set(set_id: int) -> list[str]:
     """Return list of distinct rarities present in a set."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -343,7 +330,7 @@ def get_rarities_in_set(set_id: int) -> List[str]:
         return [r["rarity"] for r in rows if r["rarity"]]
 
 
-def get_priority_card_numbers(set_id: int) -> List[int]:
+def get_priority_card_numbers(set_id: int) -> list[int]:
     """Return card numbers (as ints) of priority rarity cards in a set.
 
     Priority rarities: Enchanted, Iconic, Epic.
@@ -373,10 +360,7 @@ if __name__ == "__main__":
     print(f"Initialized database at {DB_PATH}")
 
 
-# --------------------------------------------------------------------------- #
-# Sealed products
-# --------------------------------------------------------------------------- #
-def upsert_sealed_product(p: Dict[str, Any]) -> int:
+def upsert_sealed_product(p: dict[str, Any]) -> int:
     with get_conn() as conn:
         cm_id = p.get("cardmarket_id") or p.get("id")
         cur = conn.execute(
@@ -401,7 +385,7 @@ def upsert_sealed_product(p: Dict[str, Any]) -> int:
                 "image_url": p.get("image_url"),
                 "tcggo_url": p.get("tcggo_url"),
                 "cardmarket_url": p.get("cardmarket_url"),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
             },
         )
         if cur.lastrowid and cur.rowcount == 1:
@@ -413,12 +397,12 @@ def upsert_sealed_product(p: Dict[str, Any]) -> int:
 
 
 def get_sealed_products(
-    product_type: Optional[str] = None,
-    query: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    product_type: str | None = None,
+    query: str | None = None,
+) -> list[dict[str, Any]]:
     """Return sealed products, optionally filtered by type / search."""
     sql = "SELECT * FROM sealed_products WHERE 1=1"
-    params: List[Any] = []
+    params: list[Any] = []
     if product_type and product_type != "all":
         sql += " AND product_type=?"
         params.append(product_type)
@@ -432,7 +416,7 @@ def get_sealed_products(
         return [dict(r) for r in rows]
 
 
-def get_sealed_product(product_id: int) -> Optional[Dict[str, Any]]:
+def get_sealed_product(product_id: int) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM sealed_products WHERE id=?", (product_id,)
@@ -440,7 +424,7 @@ def get_sealed_product(product_id: int) -> Optional[Dict[str, Any]]:
         return dict(row) if row else None
 
 
-def search_sealed_products(query: str, limit: int = 20) -> List[Dict[str, Any]]:
+def search_sealed_products(query: str, limit: int = 20) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM sealed_products WHERE name LIKE ? COLLATE NOCASE "
@@ -453,20 +437,20 @@ def search_sealed_products(query: str, limit: int = 20) -> List[Dict[str, Any]]:
 def record_sealed_snapshot(
     product_id: int,
     source: str,
-    price: Optional[float],
-    currency: Optional[str] = None,
-    lowest_EU_only: Optional[float] = None,
-    lowest_DE: Optional[float] = None,
-    lowest_FR: Optional[float] = None,
-    lowest_IT: Optional[float] = None,
-    avg_7d: Optional[float] = None,
-    avg_30d: Optional[float] = None,
-    available_items: Optional[int] = None,
-    snapshot_date: Optional[str] = None,
+    price: float | None,
+    currency: str | None = None,
+    lowest_EU_only: float | None = None,
+    lowest_DE: float | None = None,
+    lowest_FR: float | None = None,
+    lowest_IT: float | None = None,
+    avg_7d: float | None = None,
+    avg_30d: float | None = None,
+    available_items: int | None = None,
+    snapshot_date: str | None = None,
 ) -> None:
     if price is None:
         return
-    snapshot_date = snapshot_date or datetime.now(timezone.utc).date().isoformat()
+    snapshot_date = snapshot_date or datetime.now(UTC).date().isoformat()
     with get_conn() as conn:
         conn.execute(
             """
@@ -487,7 +471,7 @@ def record_sealed_snapshot(
         )
 
 
-def get_latest_sealed_prices(product_id: int) -> Dict[str, Dict[str, Any]]:
+def get_latest_sealed_prices(product_id: int) -> dict[str, dict[str, Any]]:
     """Return latest snapshot per source, e.g. {'cardmarket': {...}}."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -506,19 +490,19 @@ def get_latest_sealed_prices(product_id: int) -> Dict[str, Dict[str, Any]]:
 
 def get_sealed_history(
     product_id: int,
-    source: Optional[str] = None,
-    days: Optional[int] = None,
-) -> List[Dict[str, Any]]:
+    source: str | None = None,
+    days: int | None = None,
+) -> list[dict[str, Any]]:
     sql = ("SELECT source, price, currency, snapshot_date, lowest_EU_only, lowest_DE, "
            "lowest_FR, lowest_IT, avg_7d, avg_30d, available_items "
            "FROM sealed_price_snapshots WHERE product_id=?")
-    params: List[Any] = [product_id]
+    params: list[Any] = [product_id]
     if source:
         sql += " AND source=?"
         params.append(source)
     if days:
         sql += " AND snapshot_date >= ?"
-        params.append((datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat())
+        params.append((datetime.now(UTC) - timedelta(days=days)).date().isoformat())
     sql += " ORDER BY snapshot_date ASC"
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -535,7 +519,7 @@ def sealed_snapshot_exists(date_str: str) -> int:
         return row["n"]
 
 
-def get_sealed_product_types() -> List[str]:
+def get_sealed_product_types() -> list[str]:
     """Return distinct product types in the DB (for filter UI)."""
     with get_conn() as conn:
         rows = conn.execute(

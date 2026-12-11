@@ -41,7 +41,7 @@
 
 ### Provenance
 
-- **Production:** Local FastAPI app (`python -m src.main`) + daily scheduled snapshot/report runs on home NUC (`home-server`); no public hosted web production or error stream — CI smoke checks and daily market report output stand in (D33).
+- **Production:** Local FastAPI app (`python -m src.main`) + daily scheduled snapshot/report runs on a local home server; no public hosted web production or error stream — CI smoke checks and daily market report output stand in (D33).
 <!-- Writer: model and harness. Reviewer: model, harness, rounds, finding dispositions, and the verdict in its own words. Security pass: its verdict. Domain pass: its verdict, or "not run, no claims path". Autonomy: which skill was invoked, or none. -->
 
 ### Decisions taken without the owner

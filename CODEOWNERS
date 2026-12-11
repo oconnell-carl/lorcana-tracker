@@ -11,9 +11,12 @@
 # Holdout tests (writers may not edit; also blocked by cstack-holdout.yml)
 /holdout/ @oconnell-carl
 
-# Environment / secrets configuration and dependencies
+# Environment / secrets configuration, dependencies, and quality guardrails
 /.env* @oconnell-carl
+/pyproject.toml @oconnell-carl
 /requirements.txt @oconnell-carl
+/requirements-dev.txt @oconnell-carl
+/tests/test_invariants.py @oconnell-carl
 
 # High-consequence product code: SQLite history, price ingestion, API budget, and market report figures
 /src/database.py @oconnell-carl

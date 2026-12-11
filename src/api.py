@@ -13,7 +13,7 @@ endpoint may provide more data but is heavily rate-limited on the free tier.
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import httpx
 
@@ -24,7 +24,7 @@ BASE_URL = os.environ.get(
 )
 DEFAULT_HOST = os.environ.get("RAPIDAPI_HOST", "cardmarket-api-tcg.p.rapidapi.com")
 DEFAULT_TIMEOUT = 30.0
-TIMEOUT = DEFAULT_TIMEOUT  # backwards compat
+TIMEOUT = DEFAULT_TIMEOUT
 
 
 class APIError(RuntimeError):
@@ -42,14 +42,14 @@ class CardmarketAPI:
     def available(self) -> bool:
         return bool(self.key)
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "X-RapidAPI-Key": self.key,
             "X-RapidAPI-Host": self.host,
             "Accept": "application/json",
         }
 
-    def _get(self, path: str, params: Optional[Dict] = None) -> Optional[Dict]:
+    def _get(self, path: str, params: dict | None = None) -> dict | None:
         """Make a GET request, return parsed JSON or None."""
         if not self.available:
             log.warning("No RAPIDAPI_KEY set; skipping API call.")
@@ -66,7 +66,6 @@ class CardmarketAPI:
         elif r.status_code == 429:
             log.warning("Rate limited by RapidAPI (429), waiting 60s...")
             time.sleep(60)
-            # Retry once
             try:
                 r = self.client.get(url, headers=self._headers(), params=params)
             except httpx.HTTPError as e:
@@ -79,11 +78,13 @@ class CardmarketAPI:
             else:
                 log.warning("API %s -> %d: %s", path, r.status_code, r.text[:200])
                 return None
+        else:
+            log.warning("API %s -> %d: %s", path, r.status_code, r.text[:200])
+            return None
 
-    # ------------------------------- Sets ---------------------------------- #
-    def get_sets(self) -> List[Dict[str, Any]]:
+    def get_sets(self) -> list[dict[str, Any]]:
         """Fetch all Lorcana sets/episodes, handling pagination."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         page = 1
         while True:
             params = {"page": page} if page > 1 else None
@@ -110,13 +111,12 @@ class CardmarketAPI:
             time.sleep(0.3)
         return out
 
-    # ------------------------------ Cards ---------------------------------- #
-    def get_cards_in_set(self, set_id: int) -> List[Dict[str, Any]]:
+    def get_cards_in_set(self, set_id: int) -> list[dict[str, Any]]:
         """Fetch all cards in a set, handling pagination.
 
         Returns normalised card dicts with prices inline.
         """
-        all_cards: List[Dict[str, Any]] = []
+        all_cards: list[dict[str, Any]] = []
         page = 1
         while True:
             params = {"page": page} if page > 1 else None
@@ -131,24 +131,22 @@ class CardmarketAPI:
                     continue
                 card = self._normalise_card(it)
                 all_cards.append(card)
-            # Check if there are more pages
             meta = data.get("meta", {}) if isinstance(data, dict) else {}
             total_pages = meta.get("last_page") or meta.get("total_pages")
             if total_pages and page >= total_pages:
                 break
-            if len(items) < 20:  # API returns 20 per page
+            if len(items) < 20:
                 break
             page += 1
-            time.sleep(0.3)  # courtesy delay
+            time.sleep(0.3)
 
         return all_cards
 
-    def _normalise_card(self, it: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalise_card(self, it: dict[str, Any]) -> dict[str, Any]:
         """Normalise a card dict from the API response."""
         prices = it.get("prices") or {}
         cm_prices = prices.get("cardmarket") or {}
 
-        # Extract PSA 10 from graded array
         psa10_price = None
         graded = cm_prices.get("graded", [])
         if isinstance(graded, list):
@@ -171,7 +169,6 @@ class CardmarketAPI:
             "rarity": it.get("rarity"),
             "image_url": it.get("image") or it.get("image_url"),
             "set_name": it.get("episode", {}).get("name") if isinstance(it.get("episode"), dict) else None,
-            # Prices (inline from card listing)
             "prices": {
                 "cardmarket": {
                     "currency": cm_prices.get("currency", "EUR"),
@@ -186,7 +183,7 @@ class CardmarketAPI:
             },
         }
 
-    def _extract_tcgplayer(self, prices: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _extract_tcgplayer(self, prices: dict[str, Any]) -> dict[str, Any] | None:
         """Extract TCGPlayer price data if available."""
         tp = prices.get("tcg_player") or prices.get("tcgplayer")
         if isinstance(tp, dict) and tp:
@@ -196,21 +193,20 @@ class CardmarketAPI:
             }
         return None
 
-    def get_card_detail(self, card_id: int) -> Optional[Dict[str, Any]]:
+    def get_card_detail(self, card_id: int) -> dict[str, Any] | None:
         """Fetch single card detail (rate-limited, use sparingly)."""
         data = self._get(f"/lorcana/cards/{card_id}")
         if data is None:
             return None
         return self._normalise_card(data)
 
-    # --------------------------- Sealed products -------------------------- #
-    def get_sealed_products(self) -> List[Dict[str, Any]]:
+    def get_sealed_products(self) -> list[dict[str, Any]]:
         """Fetch all Lorcana sealed products, handling pagination.
 
         Returns normalised sealed-product dicts with prices inline.
         Each page returns 20 products; there are ~8 pages (~140 products total).
         """
-        all_products: List[Dict[str, Any]] = []
+        all_products: list[dict[str, Any]] = []
         page = 1
         while True:
             params = {"page": page} if page > 1 else None
@@ -230,7 +226,7 @@ class CardmarketAPI:
             time.sleep(0.3)
         return all_products
 
-    def _normalise_sealed_product(self, it: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalise_sealed_product(self, it: dict[str, Any]) -> dict[str, Any]:
         """Normalise a sealed product dict from the API response."""
         prices = it.get("prices") or {}
         cm_prices = prices.get("cardmarket") or {}
@@ -262,8 +258,7 @@ class CardmarketAPI:
         }
 
 
-# Module-level singleton
-_api: Optional[CardmarketAPI] = None
+_api: CardmarketAPI | None = None
 
 
 def get_api() -> CardmarketAPI:
@@ -273,12 +268,8 @@ def get_api() -> CardmarketAPI:
     return _api
 
 
-# Ordered list of (regex, product_type) — first match wins.
-# Order matters: more specific patterns before more generic ones
-# (e.g. "Booster Box Case" before "Booster Box").
-# Apostrophe class matches both straight (') and curly (’) characters.
-_APH = "['\u2019]"  # straight + curly apostrophe
-_SEALED_TYPE_RULES: List[tuple] = [
+_APH = "['\u2019]"
+_SEALED_TYPE_RULES: list[tuple] = [
     (r"\bsimplified chinese (?:slim )?booster box\b", "Simplified Chinese Booster Box"),
     (r"\bjapanese booster box\b", "Japanese Booster Box"),
     (r"\bbooster box case\b", "Booster Box Case"),
