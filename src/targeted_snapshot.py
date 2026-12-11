@@ -33,50 +33,39 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Set
+from datetime import UTC, datetime
 
 from dotenv import load_dotenv
-
-load_dotenv()
 
 from . import api as api_mod
 from . import database
 
+load_dotenv()
+
 log = logging.getLogger("lorcana.targeted_snapshot")
 
-# Priority rarities — always get price snapshots
 PRIORITY_RARITIES = {"Iconic", "Enchanted", "Epic", "Promo"}
 
-# Secondary rarities — only get price snapshots after all priority rarities
-# across all sets are covered
 SECONDARY_RARITIES = {
     "Legendary", "Super_rare", "SUPER RARE", "rare",
     "Uncommon", "Common", "Oversized", "Quest",
 }
 
-# Set tiers for fetch prioritisation
 DAILY_SET_IDS = {1, 5, 7, 8, 9, 10, 11, 12, 13}
 ALTERNATING_SET_IDS = {2, 3, 4, 6}
 
-# Free RapidAPI tier = 100 req/day; sealed uses ~8, leaving 92 for cards
 DEFAULT_BUDGET = 92
 
 CARDS_PER_PAGE = 20
 
-# Hard runtime limit (seconds) — prevents indefinite hangs
-DEFAULT_MAX_RUNTIME = 600  # 10 minutes
+DEFAULT_MAX_RUNTIME = 600
 
-# Per-request timeout (seconds)
 REQUEST_TIMEOUT = 15.0
 
-# Delay between requests (seconds) — courtesy to API
 REQUEST_DELAY = 0.3
 
-# Max consecutive failures before aborting a phase
 MAX_CONSECUTIVE_FAILURES = 3
 
-# Module-level flag: set to True after Phase 1 confirms all priority rarities covered
 _store_secondary = False
 
 
@@ -114,7 +103,7 @@ class RuntimeGuard:
         return max(0.0, self.max_seconds - self.elapsed())
 
 
-def _store_card_with_prices(card: Dict, set_id: int, today: str, stats: Dict) -> None:
+def _store_card_with_prices(card: dict, set_id: int, today: str, stats: dict) -> None:
     """Store card and its price snapshots.
 
     Always stores prices for PRIORITY_RARITIES (Iconic, Enchanted, Epic, Promo).
@@ -137,7 +126,6 @@ def _store_card_with_prices(card: Dict, set_id: int, today: str, stats: Dict) ->
 
     prices = card.get("prices", {})
 
-    # Cardmarket price
     cm = prices.get("cardmarket")
     if cm and cm.get("lowest_near_mint") is not None:
         eu_price = cm.get("lowest_near_mint_EU_only")
@@ -152,7 +140,6 @@ def _store_card_with_prices(card: Dict, set_id: int, today: str, stats: Dict) ->
         )
         stats["snapshots_stored"] += 1
 
-    # TCGPlayer price
     tp = prices.get("tcgplayer")
     if tp and tp.get("market_price") is not None:
         database.record_snapshot(
@@ -161,7 +148,6 @@ def _store_card_with_prices(card: Dict, set_id: int, today: str, stats: Dict) ->
         )
         stats["snapshots_stored"] += 1
 
-    # PSA 10 price
     psa = prices.get("psa10")
     if psa and psa.get("price") is not None:
         database.record_snapshot(
@@ -172,7 +158,7 @@ def _store_card_with_prices(card: Dict, set_id: int, today: str, stats: Dict) ->
 
 
 def _fetch_single_page(api: api_mod.CardmarketAPI, cm_id: int, page: int,
-                       set_id: int, today: str, stats: Dict) -> bool:
+                       set_id: int, today: str, stats: dict) -> bool:
     """Fetch a single page, store cards/prices. Returns True if data received, False on failure."""
     params = {"page": page} if page > 1 else None
 
@@ -207,8 +193,8 @@ def _fetch_single_page(api: api_mod.CardmarketAPI, cm_id: int, page: int,
     return True
 
 
-def _fetch_pages(api: api_mod.CardmarketAPI, cm_id: int, pages: List[int],
-                 budget: Budget, set_id: int, today: str, stats: Dict,
+def _fetch_pages(api: api_mod.CardmarketAPI, cm_id: int, pages: list[int],
+                 budget: Budget, set_id: int, today: str, stats: dict,
                  runtime: RuntimeGuard) -> int:
     """Fetch specific pages from a set and store cards/prices.
 
@@ -259,7 +245,7 @@ def _already_snapshotted_today(today: str) -> int:
     return database.snapshot_exists(today)
 
 
-def _get_priority_pages(s: Dict) -> List[int]:
+def _get_priority_pages(s: dict) -> list[int]:
     """Determine which pages to fetch for priority rarities in a set.
 
     Cardmarket API returns cards sorted by card number ASCENDING.
@@ -275,9 +261,6 @@ def _get_priority_pages(s: Dict) -> List[int]:
     if total_pages == 0:
         return []
 
-    # Learned pages take precedence: the API does not reliably sort cards by
-    # number (e.g. Attack of the Vine returns priority cards on pages 1-2),
-    # so card-number-based page math is wrong for some sets.
     learned = database.get_learned_priority_pages(s["id"])
     if learned:
         log.info("    Using learned priority pages %s for set %s (id=%d)",
@@ -288,37 +271,27 @@ def _get_priority_pages(s: Dict) -> List[int]:
     has_high_priority = bool(rars & {"Enchanted", "Iconic", "Epic"})
 
     if has_high_priority:
-        # Query DB for actual card numbers of priority rarity cards
-        # and calculate which API pages they fall on (20 cards per page)
         priority_card_nums = database.get_priority_card_numbers(s["id"])
         if priority_card_nums:
-            # Convert card numbers to page numbers (1-indexed, 20 per page)
             min_page = (min(priority_card_nums) - 1) // CARDS_PER_PAGE + 1
             max_page = (max(priority_card_nums) - 1) // CARDS_PER_PAGE + 1
-            # Clamp to available pages
             min_page = max(1, min(min_page, total_pages))
             max_page = min(max_page, total_pages)
             priority_pages = list(range(min_page, max_page + 1))
             return priority_pages
-        # Fallback: if DB query fails, fetch last 3 pages (where Enchanted usually are)
         priority_pages = list(range(max(1, total_pages - 2), total_pages + 1))
         return priority_pages
     elif "Promo" in rars:
-        # Promo-only set — usually small, fetch all pages
         return list(range(1, total_pages + 1))
     elif total_pages >= 10:
-        # DB doesn't show priority rarities yet, but with 10+ pages
-        # the set likely has Enchanted/Iconic on later pages that haven't
-        # been discovered. Fetch last 3 pages to find them.
         log.info("    Set %s (id=%d): DB has no priority rarities but %d pages — fetching last 3 pages",
                  s.get("name", "?"), s["id"], total_pages)
         return list(range(max(1, total_pages - 2), total_pages + 1))
     else:
-        # No priority rarities and too few pages to matter
         return []
 
 
-def _get_remaining_pages(s: Dict, already_done: Set[int]) -> List[int]:
+def _get_remaining_pages(s: dict, already_done: set[int]) -> list[int]:
     """Get pages not yet fetched for a set.
 
     Returns pages in ASCENDING order (lowest page first). Since the API sorts
@@ -355,9 +328,8 @@ def main(argv=None) -> int:
         log.warning("No RAPIDAPI_KEY set; skipping.")
         return 0
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
 
-    # Idempotency: skip if already ran today (unless --force)
     existing = _already_snapshotted_today(today)
     if existing > 0 and not args.force:
         log.info("Today's snapshot already has %d records. Use --force to re-run. Skipping.", existing)
@@ -367,14 +339,12 @@ def main(argv=None) -> int:
     runtime = RuntimeGuard(args.max_runtime)
     stats = {"cards_stored": 0, "snapshots_stored": 0}
 
-    # Override the API client timeout for this run
     try:
         api.client = api_mod.httpx.Client(timeout=REQUEST_TIMEOUT)
     except Exception:
-        pass  # fall back to default timeout
+        pass
 
-    # Determine alternating day (odd day-of-year = run alternating sets)
-    day_of_year = datetime.now(timezone.utc).timetuple().tm_yday
+    day_of_year = datetime.now(UTC).timetuple().tm_yday
     run_alternating = (day_of_year % 2 == 1)
 
     sets = database.get_sets()
@@ -386,13 +356,10 @@ def main(argv=None) -> int:
     log.info("Daily sets: %s", sorted(DAILY_SET_IDS))
     log.info("Alternating sets: %s (run today: %s)", sorted(ALTERNATING_SET_IDS), run_alternating)
 
-    # Categorize sets
-    # priority_target_sets: sets with card_count > 0 that have priority rarities
-    # (used to determine if _store_secondary can be enabled after Phase 1)
-    priority_target_sets: Set[int] = set()
-    daily_sets: List[Dict] = []
-    alternating_sets: List[Dict] = []
-    other_sets: List[Dict] = []
+    priority_target_sets: set[int] = set()
+    daily_sets: list[dict] = []
+    alternating_sets: list[dict] = []
+    other_sets: list[dict] = []
 
     for s in sorted(sets, key=lambda x: x["id"]):
         sid = s["id"]
@@ -414,15 +381,11 @@ def main(argv=None) -> int:
     log.info("Daily sets: %d | Alternating sets: %d | Other sets: %d",
              len(daily_sets), len(alternating_sets), len(other_sets))
 
-    # Track pages fetched per set across phases
-    pages_fetched_by_set: Dict[int, Set[int]] = {}
+    pages_fetched_by_set: dict[int, set[int]] = {}
 
-    # ============================================================
-    # Phase 1: Priority rarity pages from ALL sets
-    # ============================================================
     log.info("\n--- Phase 1: Priority rarity pages from ALL sets ---")
     phase1_sets = daily_sets + alternating_sets + other_sets
-    phase1_covered: Set[int] = set()
+    phase1_covered: set[int] = set()
 
     for s in phase1_sets:
         if runtime.expired():
@@ -434,8 +397,6 @@ def main(argv=None) -> int:
         if not target_pages:
             log.info("  Set %s (id=%d): no priority pages to fetch (card_count=%d)",
                      s["name"], sid, s.get("card_count", 0))
-            # If this set has priority rarities but 0 cards, it's not in priority_target_sets
-            # If it has priority rarities and cards but all on pages we can't determine, skip
             continue
 
         cm_id = s["cardmarket_id"]
@@ -457,7 +418,6 @@ def main(argv=None) -> int:
     log.info("Phase 1 complete. API calls used: %d/%d | Budget remaining: %d | Runtime: %.1fs",
              budget.used, budget.limit, budget.remaining(), runtime.elapsed())
 
-    # Check if all priority target sets were covered in Phase 1
     all_priorities_covered = priority_target_sets.issubset(phase1_covered)
     if all_priorities_covered:
         log.info("✓ All priority rarities covered across all sets. Secondary rarity pricing enabled.")
@@ -468,9 +428,6 @@ def main(argv=None) -> int:
                     sorted(uncovered))
         _store_secondary = False
 
-    # ============================================================
-    # Phase 2: Remaining pages from DAILY_SETS (1, 5, 7-13)
-    # ============================================================
     log.info("\n--- Phase 2: Remaining pages from daily sets ---")
     for s in daily_sets:
         if runtime.expired() or not budget.can_spend(1):
@@ -498,9 +455,6 @@ def main(argv=None) -> int:
     log.info("Phase 2 complete. API calls used: %d/%d | Budget remaining: %d | Runtime: %.1fs",
              budget.used, budget.limit, budget.remaining(), runtime.elapsed())
 
-    # ============================================================
-    # Phase 3: If alternating day, remaining pages from ALTERNATING_SETS (2, 3, 4, 6)
-    # ============================================================
     if run_alternating:
         log.info("\n--- Phase 3: Remaining pages from alternating sets (alternating day) ---")
         for s in alternating_sets:
@@ -531,9 +485,6 @@ def main(argv=None) -> int:
     else:
         log.info("\n--- Phase 3: Skipped (not an alternating day) ---")
 
-    # ============================================================
-    # Phase 4: Remaining pages from other sets (budget permitting)
-    # ============================================================
     log.info("\n--- Phase 4: Remaining pages from other sets ---")
     for s in other_sets:
         if runtime.expired() or not budget.can_spend(1):
@@ -566,9 +517,6 @@ def main(argv=None) -> int:
     log.info("Phase 4 complete. API calls used: %d/%d | Runtime: %.1fs",
              budget.used, budget.limit, runtime.elapsed())
 
-    # ============================================================
-    # Summary
-    # ============================================================
     log.info("\n=== Summary ===")
     log.info("API calls used: %d / %d", budget.used, budget.limit)
     log.info("Runtime: %.1fs / %ds", runtime.elapsed(), args.max_runtime)
@@ -580,7 +528,6 @@ def main(argv=None) -> int:
         if key in stats:
             log.info("  %s cards with prices: %d", rarity, stats[key])
 
-    # Enrich names (free API, no budget impact)
     if not runtime.expired():
         log.info("\nEnriching card names from lorcana-api.com...")
         try:

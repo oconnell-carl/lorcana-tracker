@@ -20,12 +20,16 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Bytecode compile check
-        run: python -m compileall -q src
+      - name: Lint (ruff)
+        run: ruff check src tests scripts
 
-      - name: Database schema smoke check
-        env:
-          LORCANA_DB_PATH: ${{ runner.temp }}/ci-smoke.db
-        run: python -c "from src import database; database.init_db()"
+      - name: Typecheck (mypy)
+        run: mypy src tests scripts
+
+      - name: Invariant and property tests (pytest)
+        run: pytest
+
+      - name: Runtime smoke verification
+        run: python scripts/verify_runtime.py

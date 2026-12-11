@@ -19,4 +19,4 @@ These paths must never change silently. Every edit requires owner review via `CO
 - `src/market_report.py` — Daily/weekly mover calculations, all-time lows, sealed ladders, and junk-listing noise filters that Carl acts on.
 - `src/api.py` — RapidAPI (`cardmarket-api-tcg`) client, endpoints, and request handling.
 - `src/snapshot.py`, `src/targeted_snapshot.py`, `src/sealed_snapshot.py` — Daily ingestion jobs enforcing the 100 req/day free RapidAPI budget, timeouts, pagination, and per-day snapshot idempotency.
-- `requirements.txt` — Python runtime dependencies.
+- `requirements.txt`, `requirements-dev.txt`, `pyproject.toml`, `tests/test_invariants.py` — Runtime/dev dependencies, `ruff`/`mypy`/`pytest` config, and un-bypassable code-quality guardrail tests.

@@ -13,25 +13,29 @@ Usage:
 """
 
 import argparse
+import os
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "prices.db"
+DB_PATH = Path(
+    os.environ.get(
+        "LORCANA_DB_PATH",
+        str(Path(__file__).resolve().parent.parent / "data" / "prices.db"),
+    )
+)
 
 TRACKED_RARITIES = ("Iconic", "Enchanted", "Epic", "Promo", "Legendary")
 
-# Sealed product types Carl cares about (English-language retail pieces)
 SEALED_TYPES = (
     "Booster Box", "Illumineer's Trove", "Collector's Set",
     "Collection Starter Set", "Gift Set", "Gift Box",
 )
 
-# Noise filters
-MIN_PRICE = 2.0          # ignore cards currently under €2
-MAX_PRICE = 10_000.0     # above this is a placeholder/junk listing, not a market price
-MIN_ABS_CHANGE = 0.50    # need at least €0.50 move
-MIN_PCT_CHANGE = 3.0     # ...and at least 3% move
+MIN_PRICE = 2.0
+MAX_PRICE = 10_000.0
+MIN_ABS_CHANGE = 0.50
+MIN_PCT_CHANGE = 3.0
 TOP_N_DAY = 10
 TOP_N_WEEK = 5
 TOP_N_LOWS = 8
@@ -186,7 +190,7 @@ def nearest_date(dates, target, max_gap_days=3):
 def movers(latest, previous, meta):
     """Return (gainers, losers) sorted by pct change."""
     rows = []
-    for cid, (price, avail) in latest.items():
+    for cid, (price, _avail) in latest.items():
         if cid not in previous or price < MIN_PRICE:
             continue
         old = previous[cid][0]
@@ -264,8 +268,8 @@ def fmt_mover(r):
 
 def market_overview(cur_avg, prev_avg, meta):
     """Per-rarity tracked value: current 7d avg total vs previous 7d avg total."""
-    by_rarity = {}
-    prev_by_rarity = {}
+    by_rarity: dict[str, list[float]] = {}
+    prev_by_rarity: dict[str, list[float]] = {}
     for cid, (avg, _n) in cur_avg.items():
         r = meta.get(cid, {}).get("rarity", "?")
         by_rarity.setdefault(r, []).append(avg)
@@ -297,22 +301,17 @@ def build_report(as_of=None):
         latest_date = nearest_date(dates, as_of) or dates[0]
     li = dates.index(latest_date)
     prev_date = dates[li + 1] if li + 1 < len(dates) else None
-    week_target = (datetime.strptime(latest_date, "%Y-%m-%d").date()
-                   - timedelta(days=7)).strftime("%Y-%m-%d")
-    week_date = nearest_date(dates[li:], week_target, max_gap_days=3)
 
     meta = card_meta(conn)
     latest = prices_for_date(conn, latest_date)
     previous = prices_for_date(conn, prev_date) if prev_date else {}
 
-    # 7-day windows: current = [latest-6, latest], previous = [latest-13, latest-7]
     latest_d = datetime.strptime(latest_date, "%Y-%m-%d").date()
     cur_start = (latest_d - timedelta(days=6)).strftime("%Y-%m-%d")
     prev_start = (latest_d - timedelta(days=13)).strftime("%Y-%m-%d")
     prev_end = (latest_d - timedelta(days=7)).strftime("%Y-%m-%d")
     cur_avg = avg_prices_window(conn, cur_start, latest_date)
     prev_avg = avg_prices_window(conn, prev_start, prev_end)
-    # Cardmarket snapshot history starts 2026-07-31; skip w/w if prev window empty
     have_week = bool(prev_avg)
 
     parts = []
@@ -321,18 +320,18 @@ def build_report(as_of=None):
                  f" · lowest listed English NM</i>")
 
     if prev_date:
-        g, l = movers(latest, previous, meta)
+        gainers, losers = movers(latest, previous, meta)
         gap_note = "" if prev_date == (datetime.strptime(latest_date, "%Y-%m-%d").date()
                                        - timedelta(days=1)).strftime("%Y-%m-%d") \
             else f" (vs {prev_date})"
         parts.append(f"\n<b>Day-on-day movers{gap_note}</b>")
-        if g:
+        if gainers:
             parts.append("<b>Top gainers:</b>")
-            parts.extend(fmt_mover(r) for r in g[:TOP_N_DAY])
-        if l:
+            parts.extend(fmt_mover(r) for r in gainers[:TOP_N_DAY])
+        if losers:
             parts.append("<b>Top losers:</b>")
-            parts.extend(fmt_mover(r) for r in l[:TOP_N_DAY])
-        if not g and not l:
+            parts.extend(fmt_mover(r) for r in losers[:TOP_N_DAY])
+        if not gainers and not losers:
             parts.append("No significant moves (±3% / €0.50 threshold).")
 
     if have_week:
@@ -354,7 +353,6 @@ def build_report(as_of=None):
         for r in lows[:TOP_N_LOWS]:
             parts.append(f"• {fmt_card(r)} [{r['rarity']}] — €{r['price']:.2f}")
 
-    # --- Sealed products section ---
     smeta = sealed_meta(conn)
     sealed_cur = sealed_avg_window(conn, cur_start, latest_date)
     sealed_prev = sealed_avg_window(conn, prev_start, prev_end)
@@ -364,7 +362,6 @@ def build_report(as_of=None):
     if sealed_cur:
         parts.append(f"\n<b>📦 Sealed Products ({len(sealed_cur)} tracked: Booster Boxes, "
                      f"Troves, Gift/Collector's Sets)</b>")
-        # Day-on-day sealed movers (point-in-time)
         sd_rows = []
         for pid, price in sealed_day_cur.items():
             if pid in sealed_day_prev and sealed_day_prev[pid] > 0:
@@ -385,7 +382,6 @@ def build_report(as_of=None):
                 parts.extend(fmt_sealed_mover(r) for r in (swg[:5] + swl[:5]))
             if not (sd_g or sd_l or swg or swl):
                 parts.append("No significant sealed moves.")
-        # Booster box price ladder
         boxes = sorted(
             ((smeta[pid]["name"], avg) for pid, (avg, _n) in sealed_cur.items()
              if smeta.get(pid, {}).get("type") == "Booster Box"),
@@ -405,7 +401,7 @@ def build_report(as_of=None):
         if have_week:
             parts.extend(market_overview(cur_avg, prev_avg, meta))
         else:
-            by_r = {}
+            by_r: dict[str, list[float]] = {}
             for cid, (avg, _n) in cur_avg.items():
                 by_r.setdefault(meta.get(cid, {}).get("rarity", "?"), []).append(avg)
             for r in TRACKED_RARITIES:

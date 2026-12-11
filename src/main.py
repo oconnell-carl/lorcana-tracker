@@ -1,21 +1,18 @@
 """FastAPI app serving the Lorcana price tracker UI and JSON API."""
 
 import logging
-import os
-from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import api as api_mod
 from . import database
 from . import sealed_snapshot as sealed_snapshot_mod
-from . import snapshot as snapshot_mod
 from . import targeted_snapshot as targeted_snapshot_mod
 
 load_dotenv()
@@ -27,7 +24,6 @@ STATIC_DIR = BASE_DIR / "static"
 
 app = FastAPI(title="Lorcana Price Tracker", version="0.1.0")
 
-# Disable ETag/caching for HTML pages so JS/CSS cache-busters work
 class NoCacheHTMLMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
@@ -53,9 +49,6 @@ def _startup() -> None:
         log.warning("RAPIDAPI_KEY not set; running in cached/offline mode.")
 
 
-# --------------------------------------------------------------------------- #
-# Pages
-# --------------------------------------------------------------------------- #
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
@@ -64,10 +57,7 @@ def index() -> FileResponse:
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-# --------------------------------------------------------------------------- #
-# Helpers
-# --------------------------------------------------------------------------- #
-def _attach_prices(card: Dict[str, Any]) -> Dict[str, Any]:
+def _attach_prices(card: dict[str, Any]) -> dict[str, Any]:
     prices = database.get_latest_prices(card["id"])
     card["prices"] = {
         src: {
@@ -84,7 +74,7 @@ def _attach_prices(card: Dict[str, Any]) -> Dict[str, Any]:
     return card
 
 
-def _attach_sealed_prices(product: Dict[str, Any]) -> Dict[str, Any]:
+def _attach_sealed_prices(product: dict[str, Any]) -> dict[str, Any]:
     prices = database.get_latest_sealed_prices(product["id"])
     product["prices"] = {
         src: {
@@ -104,13 +94,9 @@ def _attach_sealed_prices(product: Dict[str, Any]) -> Dict[str, Any]:
     return product
 
 
-# --------------------------------------------------------------------------- #
-# API
-# --------------------------------------------------------------------------- #
 @app.get("/api/sets")
-def list_sets() -> Dict[str, Any]:
+def list_sets() -> dict[str, Any]:
     sets = database.get_sets()
-    # If DB empty and API is available, try to populate.
     if not sets and api_mod.get_api().available:
         try:
             api_sets = api_mod.get_api().get_sets()
@@ -123,12 +109,11 @@ def list_sets() -> Dict[str, Any]:
 
 
 @app.get("/api/sets/{set_id}/cards")
-def set_cards(set_id: int) -> Dict[str, Any]:
+def set_cards(set_id: int) -> dict[str, Any]:
     s = database.get_set(set_id)
     if not s:
         raise HTTPException(status_code=404, detail="Set not found")
     cards = database.get_cards_in_set(set_id)
-    # Lazy-populate from API if empty.
     if not cards and api_mod.get_api().available and s.get("cardmarket_id"):
         try:
             api_cards = api_mod.get_api().get_cards_in_set(s["cardmarket_id"])
@@ -143,12 +128,11 @@ def set_cards(set_id: int) -> Dict[str, Any]:
 
 
 @app.get("/api/cards/{card_id}")
-def card_detail(card_id: int) -> Dict[str, Any]:
+def card_detail(card_id: int) -> dict[str, Any]:
     card = database.get_card(card_id)
     if not card:
         raise HTTPException(status_code=404, detail="Card not found")
     card = _attach_prices(card)
-    # Append set name if available.
     if card.get("set_id"):
         s = database.get_set(card["set_id"])
         card["set_name"] = s["name"] if s else None
@@ -159,20 +143,16 @@ def card_detail(card_id: int) -> Dict[str, Any]:
 def card_history(
     card_id: int,
     range: str = Query("30d", pattern="^(30d|3m|6m|1y|all)$"),
-    source: Optional[str] = None,
-) -> Dict[str, Any]:
+    source: str | None = None,
+) -> dict[str, Any]:
     card = database.get_card(card_id)
     if not card:
         raise HTTPException(status_code=404, detail="Card not found")
     days = RANGE_DAYS.get(range)
     history = database.get_history(card_id, source=source, days=days)
 
-    # If no local history, attempt to fetch trend from API and backfill.
-    # NOTE: The free-tier API doesn't provide historical trend data.
-    # Price history is built up locally from daily snapshots.
 
-    # Group by source for the frontend.
-    series: Dict[str, List[Dict[str, Any]]] = {}
+    series: dict[str, list[dict[str, Any]]] = {}
     for h in history:
         series.setdefault(h["source"], []).append({
             "date": h["snapshot_date"], "price": h["price"], "currency": h["currency"],
@@ -183,14 +163,14 @@ def card_history(
 
 
 @app.get("/api/search")
-def search(q: str = Query(..., min_length=1)) -> Dict[str, Any]:
+def search(q: str = Query(..., min_length=1)) -> dict[str, Any]:
     cards = database.search_cards(q)
     cards = [_attach_prices(c) for c in cards]
     return {"query": q, "results": cards}
 
 
 @app.get("/api/status")
-def status() -> Dict[str, Any]:
+def status() -> dict[str, Any]:
     return {
         "api_available": api_mod.get_api().available,
         "db_path": database.DB_PATH,
@@ -201,7 +181,7 @@ def status() -> Dict[str, Any]:
 
 
 @app.get("/api/snapshot/targeted")
-def run_targeted_snapshot(budget: int = 95) -> Dict[str, Any]:
+def run_targeted_snapshot(budget: int = 95) -> dict[str, Any]:
     """Run the targeted snapshot job (priority rarities only)."""
     import io
 
@@ -220,14 +200,11 @@ def run_targeted_snapshot(budget: int = 95) -> Dict[str, Any]:
         return {"status": "error", "error": str(e), "logs": log_buffer.getvalue()}
 
 
-# --------------------------------------------------------------------------- #
-# Sealed products API
-# --------------------------------------------------------------------------- #
 @app.get("/api/sealed")
 def list_sealed_products(
-    type: Optional[str] = None,
-    q: Optional[str] = None,
-) -> Dict[str, Any]:
+    type: str | None = None,
+    q: str | None = None,
+) -> dict[str, Any]:
     """List all sealed products with latest prices attached.
 
     Optional filters:
@@ -243,10 +220,8 @@ def list_sealed_products(
     }
 
 
-# Snapshot trigger — defined BEFORE /api/sealed/{product_id} so the literal
-# "snapshot" path isn't matched as a product_id integer.
 @app.get("/api/sealed/snapshot")
-def run_sealed_snapshot(budget: int = 10) -> Dict[str, Any]:
+def run_sealed_snapshot(budget: int = 10) -> dict[str, Any]:
     """Run the sealed products snapshot job.
 
     Budget is the number of API calls allowed. The /lorcana/products endpoint
@@ -271,7 +246,7 @@ def run_sealed_snapshot(budget: int = 10) -> Dict[str, Any]:
 
 
 @app.get("/api/sealed/{product_id}")
-def sealed_product_detail(product_id: int) -> Dict[str, Any]:
+def sealed_product_detail(product_id: int) -> dict[str, Any]:
     product = database.get_sealed_product(product_id)
     if not product:
         raise HTTPException(status_code=404, detail="Sealed product not found")
@@ -283,16 +258,15 @@ def sealed_product_detail(product_id: int) -> Dict[str, Any]:
 def sealed_product_history(
     product_id: int,
     range: str = Query("30d", pattern="^(30d|3m|6m|1y|all)$"),
-    source: Optional[str] = None,
-) -> Dict[str, Any]:
+    source: str | None = None,
+) -> dict[str, Any]:
     product = database.get_sealed_product(product_id)
     if not product:
         raise HTTPException(status_code=404, detail="Sealed product not found")
     days = RANGE_DAYS.get(range)
     history = database.get_sealed_history(product_id, source=source, days=days)
 
-    # Group by source for the frontend.
-    series: Dict[str, List[Dict[str, Any]]] = {}
+    series: dict[str, list[dict[str, Any]]] = {}
     for h in history:
         series.setdefault(h["source"], []).append({
             "date": h["snapshot_date"],

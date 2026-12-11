@@ -4,6 +4,10 @@ __pycache__/
 data/*.db
 data/*.db-journal
 .venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
 node_modules/
 .DS_Store
 src/lorcana.db

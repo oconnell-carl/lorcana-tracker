@@ -8,6 +8,7 @@ This repository uses the **cstack** software factory. Read `REVIEW.md` before ju
 - **Protected paths:** Listed in `CODEOWNERS` and `docs/protected-paths.md`.
 - **Holdout tests:** `holdout/` is strictly read-only for writers and guarded by `.github/workflows/cstack-holdout.yml`.
 - **Pre-existing defects:** Recorded in `docs/known-issues.md` (append-only; writers do not edit it).
+- **Feature map:** `docs/feature-map.md` lists screens, routes, CLI jobs, `verify_runtime`, and preview steps.
 
 ## Running the app & scripts
 
@@ -19,13 +20,22 @@ This repository uses the **cstack** software factory. Read `REVIEW.md` before ju
   - `python -m src.market_report` (daily Telegram-formatted HTML market report)
   - `python -m src.enrich_subtitles --dry-run` (Ravensburger catalog subtitle enrichment)
 
+## Quality checks & guardrails
+
+Install dev dependencies with `pip install -r requirements.txt -r requirements-dev.txt` (or `uv pip install`), then run:
+
+- **Lint:** `ruff check src tests scripts`
+- **Typecheck:** `mypy src tests scripts`
+- **Tests (invariants + Hypothesis properties):** `pytest`
+- **Runtime smoke (`verify:runtime`):** `python scripts/verify_runtime.py`
+
+Deterministic rules enforced by `pyproject.toml` and `tests/test_invariants.py`:
+
+- **Layer import boundaries:** `src/database.py` and `src/api.py` (data/external leaf layer) may not import other `src/` modules; collectors/reports (`snapshot`, `targeted_snapshot`, `sealed_snapshot`, `enrich_subtitles`, `market_report`) may not import `src/main.py`.
+- **Zero `#` comments across `src/`, `tests/`, and `scripts/`:** Record non-obvious external API or architectural constraints in `docs/decisions.md`, never inline comments.
+- **Zero lint/type suppressions:** Never use `# noqa`, `# type: ignore`, `# pyright: ignore`, or `# pylint: disable` — fix the root cause.
+
 ## Production story (D33)
 
 - **Where it runs:** Local web app (`python -m src.main`) plus daily scheduled snapshot and market-report runs on Carl's home NUC (`home-server`).
-- **Deploy & error stream:** There is no public hosted web production or automated error-tracking service. Local/CI verification (`CI` workflow, and `verify:runtime` once added via `cstack-harden`) plus the daily market report output stand in as the late oracle.
-
-## Code quality foundations (status)
-
-- Starter CI (`.github/workflows/ci.yml`) currently checks Python bytecode compilation and SQLite schema initialization.
-- Linter (`ruff`), typechecker (`mypy`), unit/invariant/property tests (`pytest` + `hypothesis`), `docs/feature-map.md`, and reusable `verify:runtime` are not yet wired and should be retrofitted in a dedicated `cstack-harden` PR.
-- Never silence a check with `# noqa`, `# type: ignore`, or workaround comments — fix the root cause.
+- **Deploy & error stream:** There is no public hosted web production or automated error-tracking service. CI (`ruff`, `mypy`, `pytest`, `python scripts/verify_runtime.py`) plus the daily market report output stand in as the late oracle.

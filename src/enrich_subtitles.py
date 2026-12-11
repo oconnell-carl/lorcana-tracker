@@ -16,33 +16,26 @@ Usage:
     python -m src.enrich_subtitles --dry-run # show what would change
 """
 
-import json
 import logging
 import sys
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 
-from src.database import get_conn, _add_column_if_missing
+from src.database import _add_column_if_missing, get_conn
 
 log = logging.getLogger("lorcana.enrich")
 
-# Ravensburger API credentials (from the official Lorcana app, as used by LorcanaJSON)
 RAVENSBURGER_TOKEN_URL = "https://sso.ravensburger.de/token"
 RAVENSBURGER_CATALOG_URL = "https://api.lorcana.ravensburger.com/v3/catalog/en"
 RAVENSBURGER_AUTH = "Basic bG9yY2FuYS1hcGktcmVhZDpFdkJrMzJkQWtkMzludWt5QVNIMHc2X2FJcVZEcHpJenVrS0lxcDlBNXRlb2c5R3JkQ1JHMUFBaDVSendMdERkYlRpc2k3THJYWDl2Y0FkSTI4S096dw=="
 UNITY_VERSION = "2022.3.51f1"
 
-# Map our set codes to Ravensburger set numbers (from card_identifier's last component)
-# Our DB: 1TFC, 2ROF, 3INK, 4URS, 5SSK, 6AZS, 7ARI, 8JAF, 9FAB, 10WHI, 11WSP, 12WIL
-# Also promos: D23, DIS, PR1, PR2, PR3, CH1, CH2, CC1, QU1, QU2
-# Ravensburger card_identifier format: "NN/total EN set_num" or "NN/P3 EN set_num"
 SET_CODE_TO_NUM = {
     "1TFC": 1, "2ROF": 2, "3INK": 3, "4URS": 4, "5SSK": 5,
     "6AZS": 6, "7ARI": 7, "8JAF": 8, "9FAB": 9, "10WHI": 10,
     "11WSP": 11, "12WIL": 12,
-    # Quest sets use 'Q1'/'Q2' as set identifiers in Ravensburger API
     "QU1": "Q1", "QU2": "Q2",
 }
 
@@ -64,7 +57,7 @@ def _get_ravensburger_token() -> str:
     return resp.json()["access_token"]
 
 
-def fetch_ravensburger_cards() -> List[Dict[str, Any]]:
+def fetch_ravensburger_cards() -> list[dict[str, Any]]:
     """Fetch all cards from the official Ravensburger Lorcana API."""
     log.info("Fetching token from Ravensburger SSO...")
     token = _get_ravensburger_token()
@@ -82,17 +75,16 @@ def fetch_ravensburger_cards() -> List[Dict[str, Any]]:
     resp.raise_for_status()
     data = resp.json()
 
-    # Cards are grouped by category: actions, characters, items, locations
     cards_dict = data.get("cards", {})
-    all_cards: List[Dict[str, Any]] = []
-    for category, cards in cards_dict.items():
+    all_cards: list[dict[str, Any]] = []
+    for _category, cards in cards_dict.items():
         all_cards.extend(cards)
 
     log.info("Received %d cards from Ravensburger API", len(all_cards))
     return all_cards
 
 
-def parse_card_identifier(identifier: str) -> Tuple[Optional[int], Optional[Any]]:
+def parse_card_identifier(identifier: str) -> tuple[int | None, Any | None]:
     """Parse '205/204 EN 12' -> (card_num=205, set_num=12).
     Also handles '53/P3 EN 12' -> (53, 12).
     Also handles '18/35 EN Q2' -> (18, 'Q2').
@@ -103,22 +95,19 @@ def parse_card_identifier(identifier: str) -> Tuple[Optional[int], Optional[Any]
     parts = identifier.strip().split()
     if len(parts) < 3:
         return None, None
-    # Card number is the first part before the slash
     try:
         card_num = int(parts[0].split("/")[0])
     except (ValueError, IndexError):
         return None, None
-    # Set number is the last part (could be int or 'Q1'/'Q2')
     set_part = parts[-1]
     if set_part.isdigit():
         return card_num, int(set_part)
-    # Quest sets like 'Q1', 'Q2'
     if set_part.startswith("Q") and set_part[1:].isdigit():
         return card_num, set_part
     return None, None
 
 
-def build_lookup(ravensburger_cards: List[Dict[str, Any]]) -> Dict[Tuple[Any, int], Dict[str, str]]:
+def build_lookup(ravensburger_cards: list[dict[str, Any]]) -> dict[tuple[Any, int], dict[str, str]]:
     """Build a lookup dict keyed by (set_num, card_num) -> {full_name, subtitle, name}."""
     lookup = {}
     for card in ravensburger_cards:
@@ -132,7 +121,6 @@ def build_lookup(ravensburger_cards: List[Dict[str, Any]]) -> Dict[Tuple[Any, in
         full_name = f"{name} - {subtitle}" if subtitle else name
 
         key = (set_num, card_num)
-        # Only keep first occurrence (base card, not promo variant)
         if key not in lookup:
             lookup[key] = {
                 "full_name": full_name,
@@ -145,19 +133,16 @@ def build_lookup(ravensburger_cards: List[Dict[str, Any]]) -> Dict[Tuple[Any, in
 
 def run_enrichment(dry_run: bool = False) -> None:
     """Add subtitle columns and enrich all matching cards."""
-    # Step 1: Migration — add columns if missing
     with get_conn() as conn:
         _add_column_if_missing(conn, "cards", "subtitle", "TEXT")
         _add_column_if_missing(conn, "cards", "full_name", "TEXT")
         conn.commit()
     log.info("Migration: subtitle + full_name columns ensured on cards table")
 
-    # Step 2: Fetch Ravensburger API data
     ravensburger_cards = fetch_ravensburger_cards()
     lookup = build_lookup(ravensburger_cards)
     log.info("Lookup built: %d entries", len(lookup))
 
-    # Step 3: Get our cards with set codes
     with get_conn() as conn:
         rows = conn.execute(
             """
@@ -181,12 +166,9 @@ def run_enrichment(dry_run: bool = False) -> None:
             set_num = SET_CODE_TO_NUM.get(set_code)
 
             if not set_num:
-                # Set not in the Ravensburger API mapping (promo/quest sets)
-                # Try to infer from card_number patterns — skip for now
                 no_match += 1
                 continue
 
-            # Parse card_number — stored as TEXT, could be "181" or "181a"
             try:
                 card_num_int = int(str(card_number).strip())
             except (ValueError, TypeError):
@@ -202,7 +184,6 @@ def run_enrichment(dry_run: bool = False) -> None:
 
             matched += 1
 
-            # Skip if already has the same subtitle and full_name
             if row["subtitle"] == api_card["subtitle"] and row["full_name"] == api_card["full_name"]:
                 skipped_already += 1
                 continue
@@ -227,7 +208,7 @@ def run_enrichment(dry_run: bool = False) -> None:
                 (
                     api_card["subtitle"],
                     api_card["full_name"],
-                    datetime.now(timezone.utc).isoformat(),
+                    datetime.now(UTC).isoformat(),
                     row["id"],
                 ),
             )

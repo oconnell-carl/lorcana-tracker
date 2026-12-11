@@ -20,31 +20,26 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 
 from dotenv import load_dotenv
-
-load_dotenv()
 
 from . import api as api_mod
 from . import database
 
+load_dotenv()
+
 log = logging.getLogger("lorcana.sealed_snapshot")
 
-# Each page of /lorcana/products returns 20 products; ~8 pages total (~140 products).
 PRODUCTS_PER_PAGE = 20
 
-# Free RapidAPI tier = 100 req/day; sealed products share the daily budget.
-# Default to a budget that covers one full run with margin.
 DEFAULT_BUDGET = 10
 
-# Hard runtime limit (seconds) — prevents indefinite hangs
-DEFAULT_MAX_RUNTIME = 600  # 10 minutes
+DEFAULT_MAX_RUNTIME = 600
 
-# Per-request timeout (seconds) — lower than api.py default of 30s
 REQUEST_TIMEOUT = 15.0
 
-# Delay between requests (seconds) — courtesy to API
 REQUEST_DELAY = 0.3
 
 
@@ -82,7 +77,7 @@ class RuntimeGuard:
         return max(0.0, self.max_seconds - self.elapsed())
 
 
-def _record_product_snapshot(product: Dict, today: str, stats: Dict) -> None:
+def _record_product_snapshot(product: dict[str, Any], today: str, stats: dict[str, int]) -> None:
     """Store product and its daily price snapshot (Cardmarket only)."""
     product_id = database.upsert_sealed_product(product)
     stats["products_stored"] += 1
@@ -126,9 +121,8 @@ def main(argv=None) -> int:
         log.warning("No RAPIDAPI_KEY set; skipping live fetch. Cached data will be used.")
         return 0
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
 
-    # Idempotency: skip if already ran today (unless --force)
     existing = database.sealed_snapshot_exists(today)
     if existing > 0 and not args.force:
         log.info("Today's sealed snapshot already has %d records. Use --force to re-run. Skipping.",
@@ -139,7 +133,6 @@ def main(argv=None) -> int:
     runtime = RuntimeGuard(args.max_runtime)
     stats = {"products_stored": 0, "snapshots_stored": 0}
 
-    # Override the API client timeout for this run
     try:
         api.client = api_mod.httpx.Client(timeout=REQUEST_TIMEOUT)
     except Exception:
@@ -150,13 +143,11 @@ def main(argv=None) -> int:
              args.budget, args.max_runtime, REQUEST_TIMEOUT)
 
     if args.dry_run:
-        # Estimate pages: we know it's ~140 products / 20 per page = 7 pages, round up to 8
         est_pages = 8
         log.info("[DRY RUN] Would fetch %d pages of /lorcana/products and store %d products.",
                  est_pages, est_pages * PRODUCTS_PER_PAGE)
         return 0
 
-    # Fetch all pages; /lorcana/products is paginated 20 per page
     page = 1
     consecutive_failures = 0
     while True:
