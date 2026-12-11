@@ -1,0 +1,1190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lorcana-tracker · walkthrough</title>
+<style>
+  :root{
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans: "Avenir Next", Avenir, "Gill Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --paper: var(--background, #F1F2EC);
+    --ink: var(--foreground, #1B241F);
+    --soft: var(--muted-foreground, #4E5B53);
+    --rule: var(--border, #D3D7CC);
+    --surface: color-mix(in oklab, var(--ink) 4%, var(--paper));
+    --surface-2: color-mix(in oklab, var(--ink) 8%, var(--paper));
+
+    --accent: #2C5B45;
+    --serious: #A63D2C;
+    --moderate: #8A6414;
+    --low: #3E6B4F;
+
+    --cover-bg: #1F3B2D;
+    --cover-ink: #F3F0E4;
+    --cover-soft: color-mix(in oklab, #F3F0E4 70%, #1F3B2D);
+
+    --focus: #2C5B45;
+    color-scheme: light;
+  }
+  [data-theme="dark"]{
+    --paper: var(--background, #151B17);
+    --ink: var(--foreground, #E9EBE3);
+    --soft: var(--muted-foreground, #A7B0A7);
+    --rule: var(--border, #333B35);
+    --accent: #8FC0A4;
+    --serious: #E38874;
+    --moderate: #D9AE5F;
+    --low: #84BA95;
+    --cover-bg: #20392C;
+    --focus: #8FC0A4;
+    color-scheme: dark;
+  }
+
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    background:var(--paper);
+    color:var(--ink);
+    font:400 1rem/1.65 var(--serif);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  .wrap{max-width:860px;margin:0 auto;padding:6px clamp(18px, 5vw, 40px) 32px}
+  a{
+    color:inherit;
+    text-decoration:underline;
+    text-decoration-color:color-mix(in oklab, var(--ink) 30%, transparent);
+    text-underline-offset:3px;
+  }
+  a:hover{text-decoration-color:var(--ink)}
+  :focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:2px}
+
+  code{
+    font-family:var(--mono);
+    font-size:.86em;
+    overflow-wrap:anywhere;
+  }
+
+  /* Cover */
+  .cover{
+    background:var(--cover-bg);
+    color:var(--cover-ink);
+    border-radius:16px;
+    padding:34px 34px 30px;
+    display:grid;
+    gap:0;
+  }
+  [data-theme="dark"] .cover{
+    box-shadow:inset 0 0 0 1px color-mix(in oklab, var(--cover-ink) 14%, transparent);
+  }
+  .cover h1{
+    font:600 clamp(2rem, 5vw, 2.9rem)/1.05 var(--serif);
+    letter-spacing:-.022em;
+    margin:0;
+    overflow-wrap:anywhere;
+  }
+  .cover .lede{
+    font:400 1.08rem/1.55 var(--serif);
+    color:var(--cover-soft);
+    margin:12px 0 0;
+    max-width:54ch;
+  }
+  .cover .meta{
+    font:500 .8rem/1.5 var(--sans);
+    color:var(--cover-soft);
+    margin:22px 0 0;
+  }
+  .cover .meta + .meta{margin-top:2px}
+  .cover a{text-decoration-color:color-mix(in oklab, var(--cover-ink) 40%, transparent)}
+  .cover a:hover{text-decoration-color:var(--cover-ink)}
+
+  /* Contents */
+  .toc{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px 18px;
+    padding:18px 2px 0;
+    margin-bottom:38px;
+  }
+  .toc a{
+    font:500 .82rem/1.4 var(--sans);
+    color:var(--soft);
+    text-decoration:none;
+    border-bottom:1px solid transparent;
+    padding-bottom:2px;
+  }
+  .toc a:hover{color:var(--ink);border-bottom-color:var(--rule)}
+
+  /* Sections */
+  section{scroll-margin-top:20px}
+  .head{
+    border-top:1px solid var(--rule);
+    padding-top:22px;
+    margin-top:52px;
+  }
+  .head h2{
+    font:600 clamp(1.4rem, 2.8vw, 1.7rem)/1.2 var(--serif);
+    letter-spacing:-.012em;
+    margin:0;
+  }
+  .head .intro{
+    font:400 1rem/1.6 var(--serif);
+    color:var(--soft);
+    margin:7px 0 0;
+    max-width:60ch;
+  }
+
+  /* System map */
+  .map{
+    position:relative;
+    display:grid;
+    grid-template-columns:repeat(var(--layers, 4), minmax(0, 1fr));
+    gap:18px 30px;
+    padding:18px 0 6px;
+  }
+  .edges{
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    z-index:1;
+    color:var(--soft);
+    opacity:.72;
+    pointer-events:none;
+    overflow:visible;
+  }
+  .edge{fill:none;stroke:currentColor;stroke-width:1.2}
+  .layer{position:relative;z-index:2;display:flex;flex-direction:column;gap:10px;min-width:0}
+  .layer-name{
+    font:600 .78rem/1.35 var(--sans);
+    color:var(--soft);
+    margin:0 0 2px;
+    padding:0 1px 7px;
+    border-bottom:1px dashed var(--rule);
+  }
+  .node{
+    background:var(--surface);
+    border:1px solid var(--rule);
+    border-radius:9px;
+    padding:10px 11px 11px;
+    display:grid;
+    gap:4px;
+  }
+  .node-top{display:flex;align-items:flex-start;gap:8px}
+  .node-label{
+    font:600 .88rem/1.3 var(--sans);
+    flex:1;
+  }
+  .node-detail{
+    font:400 .8rem/1.45 var(--sans);
+    color:var(--soft);
+    margin:0;
+  }
+  .node-path{
+    font:400 .72rem/1.4 var(--mono);
+    color:var(--soft);
+    margin:0;
+    overflow-wrap:break-word;
+  }
+  .risk-dot{
+    width:8px;
+    height:8px;
+    border-radius:50%;
+    flex:0 0 auto;
+    margin-top:4px;
+  }
+  .risk-dot.high{background:var(--serious)}
+  .risk-dot.medium{background:var(--moderate)}
+  .risk-dot.low{background:var(--low)}
+
+  .legend{
+    display:flex;
+    flex-wrap:wrap;
+    gap:10px 18px;
+    align-items:center;
+    margin:14px 0 0;
+    padding-top:12px;
+    border-top:1px solid var(--rule);
+    font:500 .78rem/1.4 var(--sans);
+    color:var(--soft);
+  }
+  .legend .key{display:inline-flex;align-items:center;gap:6px}
+  .legend .risk-dot{margin-top:0}
+
+  .flows{margin-top:22px}
+  .flows h3{
+    font:600 .78rem/1.4 var(--sans);
+    color:var(--soft);
+    margin:0 0 8px;
+  }
+  .flows ul{list-style:none;margin:0;padding:0;display:grid;gap:0}
+  .flows li{
+    font:400 .84rem/1.5 var(--sans);
+    color:var(--soft);
+    border-top:1px solid var(--rule);
+    padding:7px 0;
+  }
+  .flows b{color:var(--ink);font-weight:600}
+
+  /* Facts */
+  .facts{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:0 32px;
+    margin:20px 0 0;
+  }
+  .fact{border-top:1px solid var(--rule);padding:10px 0 12px}
+  .fact dt{
+    font:600 .74rem/1.3 var(--sans);
+    color:var(--soft);
+    margin:0 0 3px;
+  }
+  .fact dd{margin:0;font:400 .92rem/1.55 var(--serif)}
+
+  /* Changes */
+  .changes{list-style:none;margin:20px 0 0;padding:0;display:grid}
+  .change{
+    display:grid;
+    grid-template-columns:92px 1fr;
+    gap:16px;
+    padding:14px 0;
+    border-top:1px solid var(--rule);
+  }
+  .change time{
+    font:500 .8rem/1.5 var(--sans);
+    color:var(--soft);
+    padding-top:2px;
+  }
+  .change h3{font:600 1.08rem/1.35 var(--serif);margin:0}
+  .change .outcome{
+    font:400 .95rem/1.55 var(--serif);
+    color:var(--soft);
+    margin:2px 0 0;
+  }
+  .change .detail{
+    font:400 .92rem/1.55 var(--serif);
+    margin:6px 0 0;
+    max-width:58ch;
+  }
+  .change .foot{
+    font:500 .76rem/1.4 var(--sans);
+    color:var(--soft);
+    margin:7px 0 0;
+    display:flex;
+    gap:12px;
+    flex-wrap:wrap;
+  }
+  .change .foot .high{color:var(--serious)}
+  .change .foot .medium{color:var(--moderate)}
+  .change .foot .low{color:var(--low)}
+
+  /* Risk map */
+  .heat-wrap{margin:22px 0 0}
+  .heat{
+    width:100%;
+    border-collapse:separate;
+    border-spacing:6px;
+    table-layout:fixed;
+  }
+  .heat caption{
+    caption-side:top;
+    text-align:left;
+    font:400 .84rem/1.5 var(--sans);
+    color:var(--soft);
+    padding:0 0 8px;
+  }
+  .heat th{
+    font:600 .72rem/1.3 var(--sans);
+    color:var(--soft);
+    padding:2px 4px;
+    text-align:center;
+  }
+  .heat thead td{background:transparent;border:0;padding:0}
+  .heat th.row{
+    text-align:right;
+    width:112px;
+    padding-right:8px;
+    line-height:1.3;
+  }
+  .heat td{
+    vertical-align:top;
+    padding:9px 10px;
+    border-radius:8px;
+    height:70px;
+    border:1px solid var(--rule);
+    background:var(--surface);
+    font:500 .78rem/1.35 var(--sans);
+  }
+  .heat td.sev-critical{
+    background:color-mix(in oklab, var(--serious) 14%, var(--paper));
+    border-color:color-mix(in oklab, var(--serious) 38%, var(--rule));
+  }
+  .heat td.sev-high{
+    background:color-mix(in oklab, var(--moderate) 16%, var(--paper));
+    border-color:color-mix(in oklab, var(--moderate) 38%, var(--rule));
+  }
+  .heat td.sev-medium{background:color-mix(in oklab, var(--moderate) 8%, var(--paper))}
+  .heat td.sev-low{background:color-mix(in oklab, var(--low) 8%, var(--paper))}
+  .heat-item{display:block;margin:0 0 4px}
+  .heat-none{color:var(--soft);opacity:.45}
+
+  .heat-note{
+    font:400 .82rem/1.55 var(--sans);
+    color:var(--soft);
+    margin:10px 0 0;
+    max-width:62ch;
+  }
+
+  /* Risk entries */
+  .risk-list{margin:26px 0 0;display:grid}
+  .risk{
+    border-top:1px solid var(--rule);
+    border-left:3px solid transparent;
+    padding:16px 0 18px 14px;
+    margin-left:-2px;
+  }
+  .risk.high{border-left-color:var(--serious)}
+  .risk.medium{border-left-color:var(--moderate)}
+  .risk.low{border-left-color:var(--low)}
+  .risk h3{font:600 1.12rem/1.35 var(--serif);margin:0}
+  .risk-level{
+    font:500 .78rem/1.4 var(--sans);
+    color:var(--soft);
+    margin:2px 0 0;
+  }
+  .risk-why{
+    font:400 .95rem/1.6 var(--serif);
+    margin:8px 0 0;
+    max-width:60ch;
+  }
+  .risk-where{
+    font:400 .78rem/1.5 var(--mono);
+    color:var(--soft);
+    margin:8px 0 0;
+    overflow-wrap:break-word;
+  }
+  .risk-where .sep{font-family:var(--sans)}
+  .risk-action{
+    font:400 .9rem/1.55 var(--serif);
+    margin:8px 0 0;
+  }
+  .risk-action b{
+    font:600 .76rem/1.4 var(--sans);
+    color:var(--soft);
+    margin-right:6px;
+  }
+
+  /* Tests */
+  .test-summary{
+    font:400 .98rem/1.6 var(--serif);
+    margin:20px 0 0;
+    max-width:62ch;
+  }
+  .behaviours{margin:16px 0 0;display:grid}
+  .behaviour{
+    display:grid;
+    grid-template-columns:88px 1fr;
+    gap:14px;
+    padding:11px 0;
+    border-top:1px solid var(--rule);
+  }
+  .status{font:600 .74rem/1.5 var(--sans)}
+  .status.covered{color:var(--low)}
+  .status.gap{color:var(--serious)}
+  .behaviour p{margin:0}
+  .behaviour .what{font:400 .94rem/1.5 var(--serif)}
+  .behaviour .meta{
+    font:400 .78rem/1.5 var(--sans);
+    color:var(--soft);
+    margin-top:2px;
+  }
+  .gaps{
+    margin:24px 0 0;
+    padding:16px 18px;
+    border-radius:10px;
+    background:color-mix(in oklab, var(--serious) 7%, var(--paper));
+    border:1px solid color-mix(in oklab, var(--serious) 22%, var(--rule));
+  }
+  .gaps h3{font:600 .95rem/1.35 var(--sans);margin:0 0 6px;color:var(--serious)}
+  .gaps ul{margin:0;padding-left:18px}
+  .gaps li{font:400 .9rem/1.55 var(--serif);margin:3px 0}
+
+  /* Questions */
+  .quiz{margin:18px 0 0;display:grid}
+  .question{border-top:1px solid var(--rule);padding:18px 0 20px}
+  .question-text{
+    font:600 1.12rem/1.5 var(--serif);
+    margin:0;
+    max-width:62ch;
+  }
+  .reveal{
+    margin:10px 0 0;
+    padding:0;
+    border:0;
+    background:none;
+    font:500 .82rem/1.5 var(--sans);
+    color:var(--accent);
+    text-decoration:underline;
+    text-underline-offset:3px;
+    cursor:pointer;
+  }
+  .reveal:hover{text-decoration-thickness:2px}
+  .answer{
+    margin:12px 0 0;
+    padding:12px 0 0 14px;
+    border-left:2px solid var(--accent);
+    animation:answer-in .18s ease-out;
+  }
+  .answer p{
+    font:400 .95rem/1.6 var(--serif);
+    margin:0;
+    max-width:62ch;
+  }
+  .answer .why{
+    font:400 .84rem/1.55 var(--sans);
+    color:var(--soft);
+    margin:7px 0 0;
+  }
+  @keyframes answer-in{
+    from{opacity:0;transform:translateY(-3px)}
+    to{opacity:1;transform:none}
+  }
+
+  /* Drift */
+  .drift{margin:18px 0 0;display:grid}
+  .drift-row{
+    display:grid;
+    grid-template-columns:170px 1fr;
+    gap:16px;
+    padding:10px 0;
+    border-top:1px solid var(--rule);
+  }
+  .drift dt{font:600 .78rem/1.45 var(--sans);color:var(--soft)}
+  .drift dd{font:400 .92rem/1.55 var(--serif);margin:0}
+  .drift .none{color:var(--soft);opacity:.7}
+
+  /* Health */
+  .health{list-style:none;padding:0;margin:18px 0 0;display:grid}
+  .health li{
+    display:flex;gap:16px;align-items:baseline;
+    padding:11px 0;border-top:1px solid var(--rule);
+  }
+  .health li:first-child{border-top:0}
+  .health .label{flex:1;font:400 .92rem/1.55 var(--serif);color:var(--soft)}
+  .health .value{font:600 .95rem/1.2 var(--mono);font-variant-numeric:tabular-nums}
+  .health .delta{
+    font:400 .85rem/1.2 var(--mono);font-variant-numeric:tabular-nums;
+    color:var(--soft);min-width:5ch;text-align:right;
+  }
+  .health .delta.rise{color:var(--moderate)}
+  .health .delta.fall{color:var(--accent)}
+  .health-note{color:var(--soft);font:400 .88rem/1.5 var(--serif);margin-top:14px}
+  .health-note:empty{display:none}
+
+  /* Watch */
+  .watch{
+    margin:18px 0 0;
+    padding:0;
+    list-style:none;
+    counter-reset:watch;
+    display:grid;
+  }
+  .watch li{
+    position:relative;
+    border-top:1px solid var(--rule);
+    padding:16px 0 18px 46px;
+    counter-increment:watch;
+  }
+  .watch li::before{
+    content:counter(watch);
+    position:absolute;
+    left:0;
+    top:13px;
+    font:600 1.5rem/1 var(--serif);
+    color:var(--accent);
+  }
+  .watch h3{font:600 1.05rem/1.4 var(--serif);margin:0}
+  .watch p{
+    font:400 .93rem/1.6 var(--serif);
+    margin:4px 0 0;
+    color:var(--soft);
+    max-width:60ch;
+  }
+  .watch .action{color:var(--ink);margin-top:7px}
+  .watch .action b{
+    font:600 .76rem/1.4 var(--sans);
+    color:var(--soft);
+    margin-right:5px;
+  }
+
+  /* Glossary */
+  .glossary{margin:18px 0 0;display:grid}
+  .glossary-row{
+    display:grid;
+    grid-template-columns:170px 1fr;
+    gap:16px;
+    padding:9px 0;
+    border-top:1px solid var(--rule);
+  }
+  .glossary dt{font:600 .9rem/1.5 var(--serif)}
+  .glossary dd{
+    font:400 .9rem/1.55 var(--serif);
+    color:var(--soft);
+    margin:0;
+  }
+
+  .empty{
+    font:400 .92rem/1.6 var(--serif);
+    color:var(--soft);
+    margin:18px 0 0;
+  }
+
+  footer{
+    border-top:1px solid var(--rule);
+    margin-top:52px;
+    padding-top:16px;
+    display:grid;
+    gap:6px;
+  }
+  footer p{
+    font:400 .78rem/1.55 var(--sans);
+    color:var(--soft);
+    margin:0;
+    max-width:70ch;
+  }
+
+  @media(max-width:900px){
+    .map{gap:16px}
+    .node{padding:11px 12px}
+  }
+
+  @media(max-width:640px){
+    .map{grid-template-columns:1fr;gap:14px;padding-top:8px}
+    .edges{display:none}
+    .layer{gap:8px}
+    .node{padding:10px 12px}
+    .facts{grid-template-columns:1fr}
+    .change{grid-template-columns:1fr;gap:3px}
+    .change time{padding-top:0}
+    .behaviour{grid-template-columns:76px 1fr;gap:10px}
+    .drift-row,.glossary-row{grid-template-columns:1fr;gap:2px}
+  }
+
+  @media(max-width:600px){
+    .heat{display:block}
+    .heat caption{display:block}
+    .heat thead{display:none}
+    .heat tbody{display:block}
+    .heat tr{display:block;border-top:1px solid var(--rule);padding:12px 0}
+    .heat th.row{
+      display:block;
+      width:auto;
+      text-align:left;
+      padding:0 0 8px;
+      font-size:.76rem;
+    }
+    .heat td{
+      display:block;
+      height:auto;
+      min-height:0;
+      margin:6px 0;
+      padding:8px 10px;
+    }
+    .heat td::before{
+      content:attr(data-col);
+      display:block;
+      font:600 .68rem/1.3 var(--sans);
+      color:var(--soft);
+      margin-bottom:3px;
+    }
+    .heat td.is-empty{display:none}
+  }
+
+  @media(max-width:520px){
+    .cover{padding:26px 22px;border-radius:14px}
+    .toc{gap:8px 14px}
+    .risk{padding-left:12px}
+  }
+
+  @media(prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *{animation:none !important;transition:none !important}
+  }
+
+  @media print{
+    body{background:#fff;color:#111;font-size:11pt}
+    .wrap{max-width:none}
+    .toc,.reveal{display:none}
+    .answer[hidden]{display:block !important}
+    .cover{background:#fff;color:#111;border:1px solid #bbb}
+    .cover .lede,.cover .meta{color:#333}
+    section,.change,.risk,.behaviour,.question,footer{break-inside:avoid}
+    .edges{display:block}
+    .map{grid-template-columns:repeat(var(--layers, 4), minmax(0, 1fr))}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="cover">
+    <h1 id="repo">lorcana-tracker · walkthrough</h1>
+    <p class="lede" id="lede"></p>
+    <p class="meta" id="cover-meta"></p>
+    <p class="meta" id="previous" hidden></p>
+  </header>
+
+  <nav class="toc" aria-label="Contents">
+    <a href="#map-section">The system</a>
+    <a href="#software-section">The software</a>
+    <a href="#changes-section">What changed</a>
+    <a href="#risk-section">Where it could hurt</a>
+    <a href="#tests-section">The tests</a>
+    <a href="#quiz-section">Three questions</a>
+    <a href="#drift-section">Parts added or removed</a>
+    <a href="#health-section">Getting harder to change?</a>
+    <a href="#watch-section">What to watch</a>
+    <a href="#glossary-section">Terms</a>
+  </nav>
+
+  <section id="map-section">
+    <div class="head">
+      <h2>The system in one picture</h2>
+      <p class="intro">Each box is a job the software does, not a file. The arrows show some of the flows. The list below has all of them.</p>
+    </div>
+    <div class="map" id="map">
+      <svg class="edges" id="edges" aria-hidden="true">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"></path>
+          </marker>
+        </defs>
+      </svg>
+    </div>
+    <div class="legend" aria-label="Risk key">
+      <span class="key"><span class="risk-dot high"></span>Serious risk</span>
+      <span class="key"><span class="risk-dot medium"></span>Moderate risk</span>
+      <span class="key"><span class="risk-dot low"></span>Low risk</span>
+    </div>
+    <div class="flows" id="flows" hidden>
+      <h3>What moves between the boxes</h3>
+      <ul id="flow-list"></ul>
+    </div>
+  </section>
+
+  <section id="software-section">
+    <div class="head">
+      <h2>What the software does</h2>
+      <p class="intro">The short version, plus the facts that place it.</p>
+    </div>
+    <p class="test-summary" id="what"></p>
+    <dl class="facts" id="facts"></dl>
+  </section>
+
+  <section id="changes-section">
+    <div class="head">
+      <h2>What changed</h2>
+      <p class="intro">Grouped by what changed for the people who use it, newest first.</p>
+    </div>
+    <ol class="changes" id="changes"></ol>
+  </section>
+
+  <section id="risk-section">
+    <div class="head">
+      <h2>Where it could hurt</h2>
+      <p class="intro">Two things decide how much a part deserves your attention: how bad it would be if it were wrong, and how likely a test is to catch it.</p>
+    </div>
+    <div class="heat-wrap" id="heat-wrap">
+      <table class="heat" id="heat"></table>
+      <p class="heat-note">Red is serious and barely tested. Amber is one of those two. Green is low risk and well tested. A position is a judgement, not a measurement.</p>
+    </div>
+    <div class="risk-list" id="risk-list"></div>
+  </section>
+
+  <section id="tests-section">
+    <div class="head">
+      <h2>What the tests prove</h2>
+      <p class="intro">What the product must do, and whether a test checks it. These are behaviours, not line counts.</p>
+    </div>
+    <p class="test-summary" id="test-summary"></p>
+    <div class="behaviours" id="behaviours"></div>
+    <div id="gaps"></div>
+  </section>
+
+  <section id="quiz-section">
+    <div class="head">
+      <h2>Three questions for you</h2>
+      <p class="intro">Answer before you reveal. If you cannot, this guide has not done its job.</p>
+    </div>
+    <div class="quiz" id="quiz"></div>
+  </section>
+
+  <section id="drift-section">
+    <div class="head">
+      <h2>What appeared or disappeared</h2>
+      <p class="intro">Parts that changed since the last walkthrough. Empty rows mean nothing changed.</p>
+    </div>
+    <dl class="drift" id="drift"></dl>
+  </section>
+
+  <section id="health-section">
+    <div class="head">
+      <h2>Is it getting harder to change?</h2>
+      <p class="intro">Five numbers the code itself produces, and which way each moved since the last walkthrough. Read the direction, not the value.</p>
+    </div>
+    <ul class="health" id="health"></ul>
+    <p class="health-note" id="health-probe"></p>
+  </section>
+
+  <section id="watch-section">
+    <div class="head">
+      <h2>What to watch next</h2>
+      <p class="intro">The three things most worth your attention, and one action for each.</p>
+    </div>
+    <ol class="watch" id="watch"></ol>
+  </section>
+
+  <section id="glossary-section">
+    <div class="head">
+      <h2>Words you may need</h2>
+      <p class="intro">Terms that would otherwise slow you down.</p>
+    </div>
+    <dl class="glossary" id="glossary"></dl>
+  </section>
+
+  <footer>
+    <p id="method"></p>
+    <p>This is a guide, not the code. Every claim names a file, so check anything surprising. Test coverage is inferred from the test files unless the guide says otherwise.</p>
+  </footer>
+</div>
+
+<script id="walkthrough-data" type="application/json">{"meta":{"repo":"lorcana-tracker","root":null,"date":"2026-12-11","scope":"full","since":null,"commit":"35e664a","branch":"master","previous":null,"generated_by":"Antigravity · codebase-walkthrough"},"summary":{"one_liner":"A local Disney Lorcana price tracker and daily market mover report.","what_it_does":"It collects daily Disney Lorcana card and sealed product prices from Cardmarket and TCGPlayer into a local SQLite database. You can search cards, inspect price history charts in the browser, and generate a daily Telegram-formatted market mover report.","who_for":"Carl, for tracking Lorcana singles and sealed product market moves.","stack":["Python 3.11","FastAPI","Uvicorn","SQLite","httpx","HTML/CSS/JS","Chart.js"],"deploy":"Runs locally via python -m src.main on port 8000, with daily snapshot and report jobs scheduled on the home NUC.","size":"12 source files (4,807 lines across src/ and static/)"},"system":{"layers":[{"id":"client","label":"Runs in the browser"},{"id":"app","label":"Web server and reports"},{"id":"ingest","label":"Daily collection jobs"},{"id":"data","label":"Local storage and outside APIs"}],"nodes":[{"id":"ui","layer":"client","label":"Web UI","detail":"Search, set browser, sealed browser, and Chart.js price history graphs","risk":"low","path":"static/app.js"},{"id":"server","layer":"app","label":"FastAPI server","detail":"Serves the static UI and 11 JSON endpoints for cards, sealed products, and snapshots","risk":"medium","path":"src/main.py"},{"id":"report","layer":"app","label":"Market report","detail":"Computes day-on-day, week-on-week, all-time lows, and sealed price ladders","risk":"high","path":"src/market_report.py"},{"id":"card_jobs","layer":"ingest","label":"Card snapshots","detail":"Full and budget-aware targeted collectors that prioritise premium rarities","risk":"high","path":"src/targeted_snapshot.py"},{"id":"sealed_job","layer":"ingest","label":"Sealed snapshots","detail":"Collects paginated sealed products and daily lowest/average prices","risk":"high","path":"src/sealed_snapshot.py"},{"id":"subtitles","layer":"ingest","label":"Subtitle enrichment","detail":"Matches card numbers to official subtitles and full names","risk":"low","path":"src/enrich_subtitles.py"},{"id":"db","layer":"data","label":"SQLite store","detail":"Five tables holding sets, cards, sealed products, and daily price history","risk":"high","path":"src/database.py"},{"id":"apis","layer":"data","label":"Outside APIs","detail":"RapidAPI cardmarket-api-tcg (100 req/day free tier) and Ravensburger catalog API","risk":"high","path":"src/api.py"}],"edges":[{"from":"ui","to":"server","label":"JSON API requests"},{"from":"server","to":"db","label":"reads cards and history"},{"from":"server","to":"card_jobs","label":"triggers snapshots"},{"from":"report","to":"db","label":"reads price snapshots"},{"from":"card_jobs","to":"apis","label":"fetches set card pages"},{"from":"card_jobs","to":"db","label":"writes daily prices"},{"from":"sealed_job","to":"apis","label":"fetches sealed pages"},{"from":"sealed_job","to":"db","label":"writes sealed prices"},{"from":"subtitles","to":"apis","label":"fetches official catalog"},{"from":"subtitles","to":"db","label":"updates card subtitles"}]},"changes":[{"title":"Non-sorted set pagination fix","outcome":"Stopped stale prices on sets whose API pages are not sorted by card number","detail":"Updated targeted snapshot page selection so sets like AotV do not miss updated listings.","date":"2026-08-27","files":1,"risk":"high","url":null},{"title":"Sealed products in daily market report","outcome":"Added sealed movers and booster box price ladder, excluding starter decks","detail":"Extended src/market_report.py with day-on-day and week-on-week sealed movers and filtered out starter decks.","date":"2026-08-27","files":1,"risk":"high","url":null},{"title":"Junk listing cap and 7-day rolling averages","outcome":"Prevented >€10,000 placeholder listings from skewing mover rankings","detail":"Switched week-on-week comparisons to 7-day averages and capped placeholder listings above €10,000 in src/market_report.py.","date":"2026-08-26","files":1,"risk":"high","url":null},{"title":"cstack onboarding baseline","outcome":"Added tier map, holdout guard, starter CI, REVIEW.md, CODEOWNERS, and known-issues backlog","detail":"Installed cstack governance files and discovered a pre-existing missing Dict import in src/sealed_snapshot.py:85.","date":"2026-12-11","files":14,"risk":"low","url":null}],"risks":[{"module":"src/sealed_snapshot.py","label":"Broken import crashes server and sealed collector","consequence":"high","coverage":"low","why":"Line 85 uses Dict without importing it from typing, so importing src.sealed_snapshot or src.main raises NameError immediately.","test":"None (found by manual smoke check; logged in docs/known-issues.md)","action":"Fix the missing Dict import and add an import + runtime smoke check in CI."},{"module":"src/database.py","label":"SQLite schema and historical snapshot storage","consequence":"high","coverage":"low","why":"Historical daily prices cannot be re-fetched from the API if a migration drops a column or corrupts rows.","test":".github/workflows/ci.yml (init_db smoke check only)","action":"Add automated migration and idempotency tests against a temporary database."},{"module":"src/market_report.py","label":"Daily mover calculations and noise filters","consequence":"high","coverage":"low","why":"A wrong average, threshold, or junk-listing filter produces believable but misleading prices and movers.","test":"None","action":"Add unit and property-based tests pinning mover math and €2–€10,000 filter bounds."},{"module":"src/targeted_snapshot.py","label":"100 req/day RapidAPI budget and pagination","consequence":"high","coverage":"low","why":"Broken pagination or budget accounting exhausts the daily RapidAPI quota and leaves high-value rarities stale.","test":"None","action":"Test Budget caps and set-tier page selection with mocked API responses."},{"module":"src/api.py","label":"RapidAPI client and response parsing","consequence":"medium","coverage":"low","why":"Upstream field changes or timeouts can silently write null or mis-parsed prices into snapshots.","test":"None","action":"Add parser unit tests with recorded sample payloads and error-path assertions."},{"module":"src/main.py","label":"FastAPI routes and static UI","consequence":"medium","coverage":"low","why":"Broken endpoint shapes or uncaught SQLite errors break card search and price charts in the browser.","test":"None","action":"Add a reusable verify:runtime script booting the app on a temp DB and checking core routes."}],"tests":{"summary":"No automated test suite exists yet. Starter CI in .github/workflows/ci.yml checks Python bytecode compilation and SQLite init_db() only. Coverage below is mapped from actual files, not measured.","behaviours":[{"behaviour":"SQLite tables initialize cleanly on an empty database","covered":true,"kind":"migration","tests":[".github/workflows/ci.yml"]},{"behaviour":"FastAPI server boots and serves cards, sets, and sealed endpoints","covered":false,"kind":"e2e","tests":[]},{"behaviour":"Targeted snapshot stays within the daily RapidAPI request budget","covered":false,"kind":"unit","tests":[]},{"behaviour":"Market report computes movers accurately and filters listings below €2 or above €10,000","covered":false,"kind":"unit","tests":[]},{"behaviour":"Sealed snapshot imports cleanly and stores idempotent daily snapshots","covered":false,"kind":"unit","tests":[]},{"behaviour":"Browser UI searches cards and renders Chart.js price history without console errors","covered":false,"kind":"e2e","tests":[]}],"gaps":["No pytest unit or property-based test suite","No linter (ruff) or typechecker (mypy) configured","No reusable verify:runtime end-to-end smoke script","Pre-existing NameError in src/sealed_snapshot.py:85 blocks importing src.main"]},"questions":[{"q":"Which file owns the five SQLite tables, and why is a mistake there harder to undo than a UI bug?","a":"src/database.py owns the five SQLite tables. Historical daily price snapshots cannot be re-fetched from the API if a migration corrupts or drops them.","why":"Confirms you know where irreversible state lives."},{"q":"What stops placeholder listings over €10,000 from distorting the daily market mover report?","a":"src/market_report.py caps listings above €10,000 and switches week-on-week moves to 7-day averages. No automated test pins those bounds yet.","why":"Tests awareness of a recent domain-rule change and its missing test."},{"q":"What happens right now if you run python -m src.main on this checkout, and which file causes it?","a":"Importing src.main fails with NameError because src/sealed_snapshot.py line 85 uses Dict without importing it from typing.","why":"Highlights the highest-priority pre-existing defect found at onboarding."}],"drift":{"new_dependencies":[],"new_routes":[],"new_tables":[],"new_services":[],"removed":[]},"watch":[{"title":"Pre-existing NameError blocks server and sealed snapshots","detail":"src/sealed_snapshot.py:85 references Dict without importing it, breaking both src.sealed_snapshot and src.main.","action":"Fix the missing import and add a full module-import check to CI in the first PR or during cstack-harden."},{"title":"Zero automated test coverage on high-consequence price and DB code","detail":"SQLite migrations, RapidAPI budget caps, and market report mover math currently rely on manual runs.","action":"Run cstack-harden next to add ruff, mypy, pytest, property tests on market_report.py, and verify:runtime."},{"title":"Branch protection is not yet active on master","detail":"The repo is public, so solo-owner branch protection is available, but it was deferred until the onboarding commit lands.","action":"Push this onboarding commit, then enable branch protection requiring CI, Holdout paths unchanged, and tier-floor."}],"glossary":[{"term":"Cardmarket","definition":"The primary European trading card marketplace whose lowest Near-Mint English prices this tracker records."},{"term":"TCGPlayer","definition":"The primary US trading card marketplace tracked alongside Cardmarket for comparison."},{"term":"RapidAPI budget","definition":"The free-tier cap of 100 API requests per day shared across card and sealed snapshot runs."},{"term":"Holdout tests","definition":"Owner-maintained tests under holdout/ that coding agents may not read or edit, enforced by CI."},{"term":"Tier map","definition":"The .github/cstack/tier-map.json file declaring which paths auto-merge (A/B) versus require owner sign-off (C/D)."}],"health":{"baseline":"2026-12-11","numbers":[{"key":"lines","label":"Lines of product code","value":4807,"unit":"lines"},{"key":"single_use","label":"Python functions called once (AST count in src/)","value":38},{"key":"imports","label":"Internal cross-module imports in src/","value":14}]}}</script>
+<script>
+(function () {
+  'use strict';
+  const data = JSON.parse(document.getElementById('walkthrough-data').textContent);
+  const $ = (selector, root) => (root || document).querySelector(selector);
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const blank = (value) => value == null || value === '';
+  const text = (value, fallback) => (blank(value) ? (fallback || '') : String(value));
+  const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+  // Let long paths wrap after a slash, never in the middle of a folder name.
+  const pathHtml = (value) => esc(value).replace(/\//g, '/<wbr>');
+
+  const LEVEL = {
+    high: { short: 'Serious', long: 'Very bad if wrong', node: 'Serious risk' },
+    medium: { short: 'Moderate', long: 'Bad if wrong', node: 'Moderate risk' },
+    low: { short: 'Low', long: 'Annoying if wrong', node: 'Low risk' }
+  };
+  const COVERAGE = { high: 'Well tested', medium: 'Partly tested', low: 'Barely tested' };
+  const SCOPE = {
+    full: 'whole system',
+    since: 'since last time',
+    module: 'one area',
+    risk: 'risk first',
+    quiz: 'questions only'
+  };
+  const KIND = {
+    e2e: 'end-to-end test',
+    unit: 'unit test',
+    a11y: 'accessibility test',
+    migration: 'migration test',
+    performance: 'performance test',
+    visual: 'visual test'
+  };
+
+  // Follow T3's own background when it provides one, otherwise the OS setting.
+  function detectTheme() {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--background, transparent)';
+    document.body.appendChild(probe);
+    const value = getComputedStyle(probe).color;
+    probe.remove();
+    let dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const match = value.match(/rgba?\(([^)]+)\)/);
+    if (match) {
+      const parts = match[1].split(',').map(Number);
+      const alpha = parts.length > 3 ? parts[3] : 1;
+      if (alpha > 0.05) {
+        const luminance = (0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]) / 255;
+        dark = luminance < 0.45;
+      }
+    }
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  }
+  detectTheme();
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', detectTheme);
+  new MutationObserver(detectTheme).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class', 'style']
+  });
+
+  function parseDate(value) {
+    const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const date = match ? new Date(Date.UTC(+match[1], +match[2] - 1, +match[3])) : new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  function longDate(value) {
+    if (!value) return '';
+    const date = parseDate(value);
+    if (!date) return String(value);
+    return new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'
+    }).format(date);
+  }
+  function shortDate(value) {
+    if (!value) return '';
+    const date = parseDate(value);
+    if (!date) return String(value);
+    const match = String(value).match(/^(\d{4})/);
+    const sameYear = !data.meta.date || !match || String(data.meta.date).slice(0, 4) === match[1];
+    return new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric', month: 'short', year: sameYear ? undefined : 'numeric', timeZone: 'UTC'
+    }).format(date);
+  }
+
+  // Header
+  const meta = data.meta || {};
+  const summary = data.summary || {};
+  const repo = text(meta.repo, 'Codebase');
+  document.title = repo + ' walkthrough';
+  $('#repo').textContent = repo;
+
+  const lede = text(summary.one_liner, text(summary.what_it_does));
+  if (lede) $('#lede').textContent = lede;
+  else $('#lede').hidden = true;
+
+  const metaBits = [];
+  if (meta.date) metaBits.push(longDate(meta.date));
+  if (meta.scope) metaBits.push(SCOPE[meta.scope] || meta.scope);
+  if (meta.branch) metaBits.push('branch ' + meta.branch);
+  if (meta.commit) metaBits.push('commit ' + meta.commit);
+  $('#cover-meta').textContent = metaBits.join(', ');
+
+  if (meta.previous) {
+    const previous = $('#previous');
+    previous.hidden = false;
+    previous.append('Compared with ');
+    const link = document.createElement('a');
+    link.href = meta.previous;
+    link.textContent = 'the previous walkthrough';
+    previous.append(link, '.');
+  }
+
+  // What the software does
+  const what = text(summary.what_it_does);
+  if (what) $('#what').textContent = what;
+  else $('#what').hidden = true;
+
+  const facts = [
+    ['Who it is for', text(summary.who_for, 'Not recorded.')],
+    ['Built with', list(summary.stack).length ? list(summary.stack).join(', ') : 'Not recorded.'],
+    ['Runs on', text(summary.deploy, 'Not recorded.')],
+    ['Size', text(summary.size, 'Not recorded.')]
+  ];
+  $('#facts').innerHTML = facts.map(([term, value]) =>
+    `<div class="fact"><dt>${esc(term)}</dt><dd>${esc(value)}</dd></div>`).join('');
+
+  // System map
+  const system = data.system || {};
+  const nodes = list(system.nodes);
+  const layers = list(system.layers).length
+    ? list(system.layers)
+    : Array.from(new Set(nodes.map((node) => node.layer || 'app'))).map((id) => ({ id, label: id }));
+  const layerId = (node) => node.layer || (layers[0] && layers[0].id);
+  const map = $('#map');
+  const edgeSvg = $('#edges');
+  map.style.setProperty('--layers', String(Math.max(layers.length, 1)));
+
+  layers.forEach((layer) => {
+    const members = nodes.filter((node) => layerId(node) === layer.id);
+    if (!members.length) return;
+    const column = document.createElement('div');
+    column.className = 'layer';
+    column.innerHTML = `<p class="layer-name">${esc(layer.label || layer.id)}</p>` +
+      members.map((node) => {
+        const level = LEVEL[node.risk] ? node.risk : 'low';
+        return `<div class="node" data-node="${esc(node.id)}">
+          <div class="node-top">
+            <span class="node-label">${esc(node.label)}</span>
+            <span class="risk-dot ${level}" role="img" aria-label="${esc(LEVEL[level].node)}" title="${esc(LEVEL[level].node)}"></span>
+          </div>
+          ${node.detail ? `<p class="node-detail">${esc(node.detail)}</p>` : ''}
+          ${node.path ? `<p class="node-path">${pathHtml(node.path)}</p>` : ''}
+        </div>`;
+      }).join('');
+    map.appendChild(column);
+  });
+
+  const labels = {};
+  nodes.forEach((node) => { labels[node.id] = node.label || node.id; });
+  const edges = list(system.edges);
+  if (edges.length) {
+    $('#flows').hidden = false;
+    $('#flow-list').innerHTML = edges.map((edge) => {
+      const from = labels[edge.from] || edge.from;
+      const to = labels[edge.to] || edge.to;
+      return `<li><b>${esc(from)}</b> → <b>${esc(to)}</b>${edge.label ? `: ${esc(edge.label)}` : ''}</li>`;
+    }).join('');
+  }
+
+  function centreOf(element, box) {
+    const rect = element.getBoundingClientRect();
+    return {
+      x: rect.left - box.left + rect.width / 2,
+      y: rect.top - box.top + rect.height / 2,
+      w: rect.width,
+      h: rect.height
+    };
+  }
+
+  function borderPoint(node, targetX, targetY) {
+    const dx = targetX - node.x;
+    const dy = targetY - node.y;
+    if (!dx && !dy) return { x: node.x, y: node.y };
+    const sx = dx ? (node.w / 2) / Math.abs(dx) : Infinity;
+    const sy = dy ? (node.h / 2) / Math.abs(dy) : Infinity;
+    const scale = Math.min(sx, sy);
+    return { x: node.x + dx * scale, y: node.y + dy * scale };
+  }
+
+  // Only draw short edges. A long edge would spend most of its length hidden
+  // behind the boxes, so the complete flow list carries those instead.
+  const positions = {};
+  layers.forEach((layer, column) => {
+    nodes.filter((node) => layerId(node) === layer.id)
+      .forEach((node, row) => { positions[node.id] = { column, row }; });
+  });
+  const drawable = (from, to) => {
+    const a = positions[from];
+    const b = positions[to];
+    if (!a || !b) return false;
+    if (a.column === b.column) return Math.abs(a.row - b.row) === 1;
+    return Math.abs(a.column - b.column) === 1 && Math.abs(a.row - b.row) <= 1;
+  };
+
+  function drawEdges() {
+    if (!map || !edgeSvg) return;
+    const box = map.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    edgeSvg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+    edgeSvg.querySelectorAll('path.edge').forEach((path) => path.remove());
+    edges.filter((edge) => drawable(edge.from, edge.to)).forEach((edge) => {
+      const fromElement = map.querySelector(`[data-node="${edge.from}"]`);
+      const toElement = map.querySelector(`[data-node="${edge.to}"]`);
+      if (!fromElement || !toElement) return;
+      const a = centreOf(fromElement, box);
+      const b = centreOf(toElement, box);
+      const start = borderPoint(a, b.x, b.y);
+      const end = borderPoint(b, a.x, a.y);
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length = Math.hypot(dx, dy) || 1;
+      const bow = Math.min(16, length * 0.09);
+      const controlX = (start.x + end.x) / 2 + (-dy / length) * bow;
+      const controlY = (start.y + end.y) / 2 + (dx / length) * bow;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', `M ${start.x} ${start.y} Q ${controlX} ${controlY} ${end.x} ${end.y}`);
+      path.setAttribute('class', 'edge');
+      path.setAttribute('marker-end', 'url(#arrow)');
+      edgeSvg.appendChild(path);
+    });
+  }
+
+  let edgeFrame = 0;
+  function scheduleEdges() {
+    cancelAnimationFrame(edgeFrame);
+    edgeFrame = requestAnimationFrame(drawEdges);
+  }
+  scheduleEdges();
+  window.addEventListener('resize', scheduleEdges);
+  if (window.ResizeObserver) new ResizeObserver(scheduleEdges).observe(map);
+  window.addEventListener('load', scheduleEdges);
+
+  // Changes
+  const changes = list(data.changes);
+  $('#changes').innerHTML = changes.length ? changes.map((change) => {
+    const level = LEVEL[change.risk] ? change.risk : null;
+    const foot = [];
+    const files = Number(change.files);
+    if (files) foot.push(`${files} ${files === 1 ? 'file' : 'files'} changed`);
+    if (level) foot.push(`<span class="${level}">${esc(LEVEL[level].short)} risk</span>`);
+    if (change.url) foot.push(`<a href="${esc(change.url)}">Pull request</a>`);
+    return `<li class="change">
+      <time datetime="${esc(change.date || '')}">${esc(shortDate(change.date))}</time>
+      <div>
+        <h3>${esc(change.title)}</h3>
+        ${change.outcome ? `<p class="outcome">${esc(change.outcome)}</p>` : ''}
+        ${change.detail ? `<p class="detail">${esc(change.detail)}</p>` : ''}
+        ${foot.length ? `<p class="foot">${foot.join('<span> </span>')}</p>` : ''}
+      </div>
+    </li>`;
+  }).join('') : '<li class="empty">No changes were recorded for this period.</li>';
+
+  // Risk map
+  const risks = list(data.risks);
+  const rank = { high: 3, medium: 2, low: 1 };
+  const severity = (consequence, coverage) => rank[consequence] + (4 - rank[coverage]);
+  const cells = { high: {}, medium: {}, low: {} };
+  ['high', 'medium', 'low'].forEach((level) => { cells[level] = { low: [], medium: [], high: [] }; });
+  risks.forEach((risk) => {
+    if (cells[risk.consequence] && cells[risk.consequence][risk.coverage]) {
+      cells[risk.consequence][risk.coverage].push(risk);
+    }
+  });
+
+  const columns = ['low', 'medium', 'high'];
+  const rows = ['high', 'medium', 'low'];
+  if (risks.length) {
+    let heat = '<caption>How bad a mistake would be, against how well the tests cover it.</caption>';
+    heat += '<thead><tr><td></td>' + columns.map((coverage) =>
+      `<th scope="col">${esc(COVERAGE[coverage])}</th>`).join('') + '</tr></thead><tbody>';
+    rows.forEach((consequence) => {
+      heat += `<tr><th scope="row" class="row">${esc(LEVEL[consequence].long)}</th>`;
+      columns.forEach((coverage) => {
+        const score = severity(consequence, coverage);
+        const cellClass = score >= 6 ? 'sev-critical' : score === 5 ? 'sev-high' : score === 4 ? 'sev-medium' : 'sev-low';
+        const items = cells[consequence][coverage];
+        heat += `<td class="${cellClass}${items.length ? '' : ' is-empty'}" data-col="${esc(COVERAGE[coverage])}">${items.length
+          ? items.map((risk) => `<span class="heat-item" title="${esc(risk.module)}">${esc(risk.label || risk.module)}</span>`).join('')
+          : '<span class="heat-none">—</span>'}</td>`;
+      });
+      heat += '</tr>';
+    });
+    heat += '</tbody>';
+    $('#heat').innerHTML = heat;
+  } else {
+    $('#heat-wrap').hidden = true;
+  }
+
+  const riskList = risks.slice().sort((a, b) => severity(b.consequence, b.coverage) - severity(a.consequence, a.coverage));
+  $('#risk-list').innerHTML = riskList.length ? riskList.map((risk) => {
+    const level = LEVEL[risk.consequence] ? risk.consequence : 'low';
+    const consequence = LEVEL[level].long;
+    const coverage = COVERAGE[risk.coverage] || 'Coverage not recorded';
+    return `<article class="risk ${level}">
+      <h3>${esc(risk.label || risk.module)}</h3>
+      <p class="risk-level">${esc(consequence)}. ${esc(coverage)}.</p>
+      ${risk.why ? `<p class="risk-why">${esc(risk.why)}</p>` : ''}
+      <p class="risk-where"><code>${pathHtml(risk.module)}</code>${risk.test
+        ? `<span class="sep">, tested by </span><code>${pathHtml(risk.test)}</code>`
+        : '<span class="sep">, no test named</span>'}</p>
+      ${risk.action ? `<p class="risk-action"><b>What to do:</b>${esc(risk.action)}</p>` : ''}
+    </article>`;
+  }).join('') : '<p class="empty">No risk areas were recorded.</p>';
+
+  // Tests
+  const tests = data.tests || {};
+  $('#test-summary').textContent = text(tests.summary, 'No test summary was recorded.');
+  const behaviours = list(tests.behaviours);
+  $('#behaviours').innerHTML = behaviours.length ? behaviours.map((item) => {
+    const covered = Boolean(item.covered);
+    const kind = KIND[item.kind] || text(item.kind, 'test');
+    const files = list(item.tests);
+    const metaText = files.length ? `${kind}, ${files.join(', ')}` : kind;
+    return `<div class="behaviour">
+      <p class="status ${covered ? 'covered' : 'gap'}">${covered ? 'Covered' : 'Gap'}</p>
+      <div>
+        <p class="what">${esc(item.behaviour)}</p>
+        <p class="meta">${esc(metaText)}</p>
+      </div>
+    </div>`;
+  }).join('') : '<p class="empty">No behaviours were mapped. That is a finding, not an empty section.</p>';
+
+  const gaps = list(tests.gaps);
+  $('#gaps').innerHTML = gaps.length
+    ? `<div class="gaps"><h3>Not tested</h3><ul>${gaps.map((gap) => `<li>${esc(gap)}</li>`).join('')}</ul></div>`
+    : '<p class="empty">No gaps were named. That does not prove the tests cover everything.</p>';
+
+  // Questions
+  const questions = list(data.questions);
+  $('#quiz').innerHTML = questions.length ? questions.map((question, index) => {
+    const answerId = `answer-${index + 1}`;
+    return `<article class="question">
+      <p class="question-text">${esc(question.q)}</p>
+      <button class="reveal" type="button" aria-expanded="false" aria-controls="${answerId}">Show answer</button>
+      <div class="answer" id="${answerId}" hidden>
+        <p>${esc(question.a)}</p>
+        ${question.why ? `<p class="why">Why this question: ${esc(question.why)}</p>` : ''}
+      </div>
+    </article>`;
+  }).join('') : '<p class="empty">No questions were recorded. This guide does not test recall.</p>';
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('.reveal');
+    if (!button) return;
+    const answer = document.getElementById(button.getAttribute('aria-controls'));
+    const open = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(!open));
+    button.textContent = open ? 'Show answer' : 'Hide answer';
+    if (answer) answer.hidden = open;
+  });
+
+  // Drift
+  const drift = data.drift || {};
+  const driftRows = [
+    ['new_dependencies', 'New libraries'],
+    ['new_routes', 'New pages or endpoints'],
+    ['new_tables', 'New data tables'],
+    ['new_services', 'New outside services'],
+    ['removed', 'Removed']
+  ];
+  $('#drift').innerHTML = driftRows.map(([key, label]) => {
+    const items = list(drift[key]);
+    return `<div class="drift-row">
+      <dt>${esc(label)}</dt>
+      <dd>${items.length ? esc(items.join(', ')) : '<span class="none">No change</span>'}</dd>
+    </div>`;
+  }).join('');
+
+  // Is it getting harder to change?
+  const health = data.health ? list(data.health.numbers) : [];
+  $('#health').innerHTML = health.length ? health.map((n) => {
+    const d = n.delta == null ? null : Number(n.delta);
+    const cls = d > 0 ? 'rise' : d < 0 ? 'fall' : '';
+    const arrow = d > 0 ? '▲' : d < 0 ? '▼' : '=';
+    const shown = d == null ? '' : `${arrow} ${d > 0 ? '+' : ''}${d}`;
+    const unit = n.unit ? ' ' + esc(n.unit) : '';
+    return `<li><span class="label">${esc(n.label)}</span>
+      <span class="value">${esc(String(n.value))}${unit}</span>
+      <span class="delta ${cls}">${esc(shown)}</span></li>`;
+  }).join('') : '<li><span class="label">No health numbers yet. They are read from the code, so ask for them on the next walkthrough.</span></li>';
+  const probe = data.health && data.health.probe;
+  $('#health-probe').textContent = probe
+    ? `Dumber-model probe: ${probe.task} on ${probe.model}, ${probe.rounds} review round${Number(probe.rounds) === 1 ? '' : 's'}, ${probe.date}.`
+    : '';
+
+  // What to watch
+  const watch = list(data.watch);
+  $('#watch').innerHTML = watch.length ? watch.map((item) => `
+    <li>
+      <h3>${esc(item.title)}</h3>
+      ${item.detail ? `<p>${esc(item.detail)}</p>` : ''}
+      ${item.action ? `<p class="action"><b>Next:</b>${esc(item.action)}</p>` : ''}
+    </li>`).join('') : '<li><h3>Nothing recorded</h3><p>Ask for a risk-focused walkthrough before the next release.</p></li>';
+
+  // Glossary
+  const glossary = list(data.glossary);
+  $('#glossary').innerHTML = glossary.length ? glossary.map((item) => `
+    <div class="glossary-row"><dt>${esc(item.term)}</dt><dd>${esc(item.definition)}</dd></div>`).join('')
+    : '<div class="glossary-row"><dt>No terms</dt><dd>Add a term only when it would otherwise slow the owner down.</dd></div>';
+
+  // Footer
+  const maker = meta.generated_by ? String(meta.generated_by).split('·')[0].trim() : '';
+  const methodBits = [];
+  if (maker) methodBits.push(`Made by ${maker}`);
+  if (meta.commit) methodBits.push(`from commit ${meta.commit}`);
+  if (meta.date) methodBits.push(`on ${longDate(meta.date)}`);
+  let method = methodBits.length ? methodBits.join(' ') + '.' : '';
+  if (meta.scope) method += ` Scope: ${SCOPE[meta.scope] || meta.scope}.`;
+  $('#method').textContent = method.trim();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "default": "C",
+  "_comment": [
+    "The minimum tier each path forces. Checked by .github/cstack/tier-floor.py in CI.",
+    "A pattern ending in / matches a directory; ending in * matches a path prefix (e.g. .env*); anything else matches one file.",
+    "The most specific match wins, and a tie goes to the higher tier.",
+    "A change's floor is the highest tier any of its files forces.",
+    "The card may declare a higher tier. It may never declare a lower one.",
+    ".github/ holds this map and the script that reads it, so editing the floor is itself tier C.",
+    "claims lists paths that carry a figure or a rule the owner acts on; touching one runs the domain pass (D31)."
+  ],
+  "paths": {
+    "A": [
+      "docs/",
+      "tests/",
+      "README.md"
+    ],
+    "B": [
+      "src/main.py",
+      "src/enrich_subtitles.py",
+      "static/"
+    ],
+    "C": [
+      ".github/",
+      "CODEOWNERS",
+      "REVIEW.md",
+      "docs/known-issues.md",
+      "docs/review-log.md",
+      "docs/protected-paths.md",
+      "requirements.txt",
+      "src/database.py",
+      "src/market_report.py",
+      "src/api.py",
+      "src/snapshot.py",
+      "src/targeted_snapshot.py",
+      "src/sealed_snapshot.py"
+    ],
+    "D": [
+      ".env*",
+      "holdout/"
+    ]
+  },
+  "claims": [
+    "src/market_report.py",
+    "src/database.py",
+    "src/snapshot.py",
+    "src/targeted_snapshot.py",
+    "src/sealed_snapshot.py"
+  ]
+}

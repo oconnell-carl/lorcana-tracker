@@ -1,0 +1,217 @@
+{
+  "meta": {
+    "repo": "lorcana-tracker",
+    "date": "2026-12-11",
+    "scope": "full",
+    "since": null,
+    "commit": "35e664a",
+    "branch": "master",
+    "previous": null,
+    "generated_by": "Antigravity · codebase-walkthrough"
+  },
+  "summary": {
+    "one_liner": "A local Disney Lorcana price tracker and daily market mover report.",
+    "what_it_does": "It collects daily Disney Lorcana card and sealed product prices from Cardmarket and TCGPlayer into a local SQLite database. You can search cards, inspect price history charts in the browser, and generate a daily Telegram-formatted market mover report.",
+    "who_for": "Carl, for tracking Lorcana singles and sealed product market moves.",
+    "stack": ["Python 3.11", "FastAPI", "Uvicorn", "SQLite", "httpx", "HTML/CSS/JS", "Chart.js"],
+    "deploy": "Runs locally via python -m src.main on port 8000, with daily snapshot and report jobs scheduled on the home NUC.",
+    "size": "12 source files (4,807 lines across src/ and static/)"
+  },
+  "system": {
+    "layers": [
+      {"id": "client", "label": "Runs in the browser"},
+      {"id": "app", "label": "Web server and reports"},
+      {"id": "ingest", "label": "Daily collection jobs"},
+      {"id": "data", "label": "Local storage and outside APIs"}
+    ],
+    "nodes": [
+      {"id": "ui", "layer": "client", "label": "Web UI", "detail": "Search, set browser, sealed browser, and Chart.js price history graphs", "risk": "low", "path": "static/app.js"},
+      {"id": "server", "layer": "app", "label": "FastAPI server", "detail": "Serves the static UI and 11 JSON endpoints for cards, sealed products, and snapshots", "risk": "medium", "path": "src/main.py"},
+      {"id": "report", "layer": "app", "label": "Market report", "detail": "Computes day-on-day, week-on-week, all-time lows, and sealed price ladders", "risk": "high", "path": "src/market_report.py"},
+      {"id": "card_jobs", "layer": "ingest", "label": "Card snapshots", "detail": "Full and budget-aware targeted collectors that prioritise premium rarities", "risk": "high", "path": "src/targeted_snapshot.py"},
+      {"id": "sealed_job", "layer": "ingest", "label": "Sealed snapshots", "detail": "Collects paginated sealed products and daily lowest/average prices", "risk": "high", "path": "src/sealed_snapshot.py"},
+      {"id": "subtitles", "layer": "ingest", "label": "Subtitle enrichment", "detail": "Matches card numbers to official subtitles and full names", "risk": "low", "path": "src/enrich_subtitles.py"},
+      {"id": "db", "layer": "data", "label": "SQLite store", "detail": "Five tables holding sets, cards, sealed products, and daily price history", "risk": "high", "path": "src/database.py"},
+      {"id": "apis", "layer": "data", "label": "Outside APIs", "detail": "RapidAPI cardmarket-api-tcg (100 req/day free tier) and Ravensburger catalog API", "risk": "high", "path": "src/api.py"}
+    ],
+    "edges": [
+      {"from": "ui", "to": "server", "label": "JSON API requests"},
+      {"from": "server", "to": "db", "label": "reads cards and history"},
+      {"from": "server", "to": "card_jobs", "label": "triggers snapshots"},
+      {"from": "report", "to": "db", "label": "reads price snapshots"},
+      {"from": "card_jobs", "to": "apis", "label": "fetches set card pages"},
+      {"from": "card_jobs", "to": "db", "label": "writes daily prices"},
+      {"from": "sealed_job", "to": "apis", "label": "fetches sealed pages"},
+      {"from": "sealed_job", "to": "db", "label": "writes sealed prices"},
+      {"from": "subtitles", "to": "apis", "label": "fetches official catalog"},
+      {"from": "subtitles", "to": "db", "label": "updates card subtitles"}
+    ]
+  },
+  "changes": [
+    {
+      "title": "Non-sorted set pagination fix",
+      "outcome": "Stopped stale prices on sets whose API pages are not sorted by card number",
+      "detail": "Updated targeted snapshot page selection so sets like AotV do not miss updated listings.",
+      "date": "2026-08-27",
+      "files": 1,
+      "risk": "high",
+      "url": null
+    },
+    {
+      "title": "Sealed products in daily market report",
+      "outcome": "Added sealed movers and booster box price ladder, excluding starter decks",
+      "detail": "Extended src/market_report.py with day-on-day and week-on-week sealed movers and filtered out starter decks.",
+      "date": "2026-08-27",
+      "files": 1,
+      "risk": "high",
+      "url": null
+    },
+    {
+      "title": "Junk listing cap and 7-day rolling averages",
+      "outcome": "Prevented >€10,000 placeholder listings from skewing mover rankings",
+      "detail": "Switched week-on-week comparisons to 7-day averages and capped placeholder listings above €10,000 in src/market_report.py.",
+      "date": "2026-08-26",
+      "files": 1,
+      "risk": "high",
+      "url": null
+    },
+    {
+      "title": "cstack onboarding baseline",
+      "outcome": "Added tier map, holdout guard, starter CI, REVIEW.md, CODEOWNERS, and known-issues backlog",
+      "detail": "Installed cstack governance files and discovered a pre-existing missing Dict import in src/sealed_snapshot.py:85.",
+      "date": "2026-12-11",
+      "files": 14,
+      "risk": "low",
+      "url": null
+    }
+  ],
+  "risks": [
+    {
+      "module": "src/sealed_snapshot.py",
+      "label": "Broken import crashes server and sealed collector",
+      "consequence": "high",
+      "coverage": "low",
+      "why": "Line 85 uses Dict without importing it from typing, so importing src.sealed_snapshot or src.main raises NameError immediately.",
+      "test": "None (found by manual smoke check; logged in docs/known-issues.md)",
+      "action": "Fix the missing Dict import and add an import + runtime smoke check in CI."
+    },
+    {
+      "module": "src/database.py",
+      "label": "SQLite schema and historical snapshot storage",
+      "consequence": "high",
+      "coverage": "low",
+      "why": "Historical daily prices cannot be re-fetched from the API if a migration drops a column or corrupts rows.",
+      "test": ".github/workflows/ci.yml (init_db smoke check only)",
+      "action": "Add automated migration and idempotency tests against a temporary database."
+    },
+    {
+      "module": "src/market_report.py",
+      "label": "Daily mover calculations and noise filters",
+      "consequence": "high",
+      "coverage": "low",
+      "why": "A wrong average, threshold, or junk-listing filter produces believable but misleading prices and movers.",
+      "test": "None",
+      "action": "Add unit and property-based tests pinning mover math and €2–€10,000 filter bounds."
+    },
+    {
+      "module": "src/targeted_snapshot.py",
+      "label": "100 req/day RapidAPI budget and pagination",
+      "consequence": "high",
+      "coverage": "low",
+      "why": "Broken pagination or budget accounting exhausts the daily RapidAPI quota and leaves high-value rarities stale.",
+      "test": "None",
+      "action": "Test Budget caps and set-tier page selection with mocked API responses."
+    },
+    {
+      "module": "src/api.py",
+      "label": "RapidAPI client and response parsing",
+      "consequence": "medium",
+      "coverage": "low",
+      "why": "Upstream field changes or timeouts can silently write null or mis-parsed prices into snapshots.",
+      "test": "None",
+      "action": "Add parser unit tests with recorded sample payloads and error-path assertions."
+    },
+    {
+      "module": "src/main.py",
+      "label": "FastAPI routes and static UI",
+      "consequence": "medium",
+      "coverage": "low",
+      "why": "Broken endpoint shapes or uncaught SQLite errors break card search and price charts in the browser.",
+      "test": "None",
+      "action": "Add a reusable verify:runtime script booting the app on a temp DB and checking core routes."
+    }
+  ],
+  "tests": {
+    "summary": "No automated test suite exists yet. Starter CI in .github/workflows/ci.yml checks Python bytecode compilation and SQLite init_db() only. Coverage below is mapped from actual files, not measured.",
+    "behaviours": [
+      {"behaviour": "SQLite tables initialize cleanly on an empty database", "covered": true, "kind": "migration", "tests": [".github/workflows/ci.yml"]},
+      {"behaviour": "FastAPI server boots and serves cards, sets, and sealed endpoints", "covered": false, "kind": "e2e", "tests": []},
+      {"behaviour": "Targeted snapshot stays within the daily RapidAPI request budget", "covered": false, "kind": "unit", "tests": []},
+      {"behaviour": "Market report computes movers accurately and filters listings below €2 or above €10,000", "covered": false, "kind": "unit", "tests": []},
+      {"behaviour": "Sealed snapshot imports cleanly and stores idempotent daily snapshots", "covered": false, "kind": "unit", "tests": []},
+      {"behaviour": "Browser UI searches cards and renders Chart.js price history without console errors", "covered": false, "kind": "e2e", "tests": []}
+    ],
+    "gaps": [
+      "No pytest unit or property-based test suite",
+      "No linter (ruff) or typechecker (mypy) configured",
+      "No reusable verify:runtime end-to-end smoke script",
+      "Pre-existing NameError in src/sealed_snapshot.py:85 blocks importing src.main"
+    ]
+  },
+  "questions": [
+    {
+      "q": "Which file owns the five SQLite tables, and why is a mistake there harder to undo than a UI bug?",
+      "a": "src/database.py owns the five SQLite tables. Historical daily price snapshots cannot be re-fetched from the API if a migration corrupts or drops them.",
+      "why": "Confirms you know where irreversible state lives."
+    },
+    {
+      "q": "What stops placeholder listings over €10,000 from distorting the daily market mover report?",
+      "a": "src/market_report.py caps listings above €10,000 and switches week-on-week moves to 7-day averages. No automated test pins those bounds yet.",
+      "why": "Tests awareness of a recent domain-rule change and its missing test."
+    },
+    {
+      "q": "What happens right now if you run python -m src.main on this checkout, and which file causes it?",
+      "a": "Importing src.main fails with NameError because src/sealed_snapshot.py line 85 uses Dict without importing it from typing.",
+      "why": "Highlights the highest-priority pre-existing defect found at onboarding."
+    }
+  ],
+  "drift": {
+    "new_dependencies": [],
+    "new_routes": [],
+    "new_tables": [],
+    "new_services": [],
+    "removed": []
+  },
+  "health": {
+    "baseline": "2026-12-11",
+    "numbers": [
+      {"key": "lines", "label": "Lines of product code", "value": 4807, "unit": "lines"},
+      {"key": "single_use", "label": "Python functions called once (AST count in src/)", "value": 38},
+      {"key": "imports", "label": "Internal cross-module imports in src/", "value": 14}
+    ]
+  },
+  "watch": [
+    {
+      "title": "Pre-existing NameError blocks server and sealed snapshots",
+      "detail": "src/sealed_snapshot.py:85 references Dict without importing it, breaking both src.sealed_snapshot and src.main.",
+      "action": "Fix the missing import and add a full module-import check to CI in the first PR or during cstack-harden."
+    },
+    {
+      "title": "Zero automated test coverage on high-consequence price and DB code",
+      "detail": "SQLite migrations, RapidAPI budget caps, and market report mover math currently rely on manual runs.",
+      "action": "Run cstack-harden next to add ruff, mypy, pytest, property tests on market_report.py, and verify:runtime."
+    },
+    {
+      "title": "Branch protection is not yet active on master",
+      "detail": "The repo is public, so solo-owner branch protection is available, but it was deferred until the onboarding commit lands.",
+      "action": "Push this onboarding commit, then enable branch protection requiring CI, Holdout paths unchanged, and tier-floor."
+    }
+  ],
+  "glossary": [
+    {"term": "Cardmarket", "definition": "The primary European trading card marketplace whose lowest Near-Mint English prices this tracker records."},
+    {"term": "TCGPlayer", "definition": "The primary US trading card marketplace tracked alongside Cardmarket for comparison."},
+    {"term": "RapidAPI budget", "definition": "The free-tier cap of 100 API requests per day shared across card and sealed snapshot runs."},
+    {"term": "Holdout tests", "definition": "Owner-maintained tests under holdout/ that coding agents may not read or edit, enforced by CI."},
+    {"term": "Tier map", "definition": "The .github/cstack/tier-map.json file declaring which paths auto-merge (A/B) versus require owner sign-off (C/D)."}
+  ]
+}

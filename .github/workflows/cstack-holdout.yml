@@ -1,0 +1,37 @@
+name: cstack holdout guard
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  holdout:
+    name: Holdout paths unchanged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fail if a holdout path changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HOLDOUT_PATH: 'holdout'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          git diff -z --no-renames --name-only "origin/$BASE_REF...HEAD" > "$RUNNER_TEMP/changed.bin"
+          found=0
+          while IFS= read -r -d '' changed; do
+            printf '%q\n' "$changed"
+            case "$changed" in
+              "$HOLDOUT_PATH"|"$HOLDOUT_PATH"/*)
+                echo "::error::A protected holdout path changed. Ask the owner before editing it."
+                found=1
+                ;;
+            esac
+          done < "$RUNNER_TEMP/changed.bin"
+          if [ "$found" -ne 0 ]; then
+            exit 1
+          fi

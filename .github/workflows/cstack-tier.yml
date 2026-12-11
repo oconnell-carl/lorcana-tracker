@@ -1,0 +1,67 @@
+# Copy to .github/workflows/cstack-tier.yml, with tier-floor.py and
+# tier-map.json in .github/cstack/. .github/ is a protected path (Tier C), so
+# changes to the floor require owner review and merge (D29).
+name: cstack tier floor
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  tier-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: List the changed files and extract trusted base checker
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          if git cat-file -e "origin/$BASE_REF:.github/cstack/tier-floor.py" 2>/dev/null; then
+            echo "Using trusted base checker from origin/$BASE_REF:.github/cstack/tier-floor.py"
+            git show "origin/$BASE_REF:.github/cstack/tier-floor.py" > "$RUNNER_TEMP/tier-floor.py"
+          else
+            echo "Bootstrap fallback: using PR checkout .github/cstack/tier-floor.py"
+            cp .github/cstack/tier-floor.py "$RUNNER_TEMP/tier-floor.py"
+          fi
+          if git cat-file -e "origin/$BASE_REF:.github/cstack/tier-map.json" 2>/dev/null; then
+            echo "Using trusted base map from origin/$BASE_REF:.github/cstack/tier-map.json"
+            git show "origin/$BASE_REF:.github/cstack/tier-map.json" > "$RUNNER_TEMP/tier-map.json"
+          else
+            echo "Bootstrap fallback: using PR checkout .github/cstack/tier-map.json"
+            cp .github/cstack/tier-map.json "$RUNNER_TEMP/tier-map.json"
+          fi
+          if grep -q -- '--null' "$RUNNER_TEMP/tier-floor.py"; then
+            git diff -z --no-renames --name-only "origin/$BASE_REF...HEAD" > "$RUNNER_TEMP/changed.txt"
+            tr '\0' '\n' < "$RUNNER_TEMP/changed.txt"
+          else
+            git -c core.quotePath=false diff --no-renames --name-only "origin/$BASE_REF...HEAD" > "$RUNNER_TEMP/changed.txt"
+            cat "$RUNNER_TEMP/changed.txt"
+          fi
+
+      - name: Check the declared tier
+        run: |
+          set -euo pipefail
+          declared=$(python3 -c '
+          import json, os, re
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              body = (json.load(f).get("pull_request") or {}).get("body") or ""
+          m = re.search(r"\*\*Tier:(?:\*\*[ \t]*|[ \t]*)([ABCD])\b", body)
+          print(m.group(1) if m else "")
+          ')
+          extra_args=()
+          if grep -q -- '--null' "$RUNNER_TEMP/tier-floor.py"; then
+            extra_args+=(--null)
+          fi
+          python3 "$RUNNER_TEMP/tier-floor.py" \
+            --map "$RUNNER_TEMP/tier-map.json" \
+            --files "$RUNNER_TEMP/changed.txt" \
+            --declared "$declared" \
+            "${extra_args[@]}"

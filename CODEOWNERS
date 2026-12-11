@@ -1,0 +1,24 @@
+# High-consequence and cstack-protected paths (require owner review)
+
+# Factory governance, CI, and review records
+/.github/ @oconnell-carl
+/CODEOWNERS @oconnell-carl
+/REVIEW.md @oconnell-carl
+/docs/known-issues.md @oconnell-carl
+/docs/review-log.md @oconnell-carl
+/docs/protected-paths.md @oconnell-carl
+
+# Holdout tests (writers may not edit; also blocked by cstack-holdout.yml)
+/holdout/ @oconnell-carl
+
+# Environment / secrets configuration and dependencies
+/.env* @oconnell-carl
+/requirements.txt @oconnell-carl
+
+# High-consequence product code: SQLite history, price ingestion, API budget, and market report figures
+/src/database.py @oconnell-carl
+/src/market_report.py @oconnell-carl
+/src/api.py @oconnell-carl
+/src/snapshot.py @oconnell-carl
+/src/targeted_snapshot.py @oconnell-carl
+/src/sealed_snapshot.py @oconnell-carl
