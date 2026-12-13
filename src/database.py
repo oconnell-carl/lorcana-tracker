@@ -164,9 +164,12 @@ def upsert_set(s: dict[str, Any]) -> int:
             INSERT INTO sets (cardmarket_id, name, code, release_date, card_count, logo, updated_at)
             VALUES (:cardmarket_id, :name, :code, :release_date, :card_count, :logo, :updated_at)
             ON CONFLICT(cardmarket_id) DO UPDATE SET
-                name=excluded.name, code=excluded.code,
-                release_date=excluded.release_date, card_count=excluded.card_count,
-                logo=excluded.logo, updated_at=excluded.updated_at
+                name=excluded.name,
+                code=CASE WHEN excluded.code IS NOT NULL AND excluded.code != '' THEN excluded.code ELSE sets.code END,
+                release_date=COALESCE(NULLIF(excluded.release_date, ''), sets.release_date),
+                card_count=CASE WHEN excluded.card_count > 0 THEN excluded.card_count ELSE sets.card_count END,
+                logo=COALESCE(excluded.logo, sets.logo),
+                updated_at=excluded.updated_at
             """,
             {
                 "cardmarket_id": s.get("cardmarket_id") or s.get("id"),
@@ -184,6 +187,28 @@ def upsert_set(s: dict[str, Any]) -> int:
             "SELECT id FROM sets WHERE cardmarket_id=?", (s.get("cardmarket_id") or s.get("id"),)
         ).fetchone()
         return row["id"]
+
+
+def update_set_card_count(set_id: int, card_count: int) -> None:
+    """Update sets.card_count when a larger positive count is observed."""
+    if card_count <= 0:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE sets
+            SET card_count = ?, updated_at = ?
+            WHERE id = ? AND (card_count IS NULL OR card_count < ?)
+            """,
+            (card_count, datetime.now(UTC).isoformat(), set_id, card_count),
+        )
+
+
+def get_card_count_in_set(set_id: int) -> int:
+    """Return the number of cards currently stored for a set."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM cards WHERE set_id=?", (set_id,)).fetchone()
+        return int(row["n"]) if row else 0
 
 
 def get_sets() -> list[dict[str, Any]]:
@@ -281,6 +306,61 @@ def record_snapshot(card_id: int, source: str, price: float | None, currency: st
         )
 
 
+def record_card_prices(
+    card_id: int,
+    prices: dict[str, Any],
+    snapshot_date: str | None = None,
+) -> int:
+    """Record cardmarket, tcgplayer, and psa10 snapshots from a normalised prices dict.
+
+    Prefers Cardmarket lowest_near_mint_EU_only over raw lowest_near_mint when present.
+    Returns the number of snapshots recorded.
+    """
+    recorded = 0
+    cm = prices.get("cardmarket")
+    if isinstance(cm, dict):
+        eu_price = cm.get("lowest_near_mint_EU_only")
+        raw_price = cm.get("lowest_near_mint")
+        price_to_store = eu_price if eu_price is not None else raw_price
+        if price_to_store is not None:
+            record_snapshot(
+                card_id,
+                "cardmarket",
+                price_to_store,
+                cm.get("currency", "EUR"),
+                snapshot_date=snapshot_date,
+                avg_7d=cm.get("7d_average"),
+                avg_30d=cm.get("30d_average"),
+                available_items=cm.get("available_items"),
+                lowest_near_mint_raw=raw_price,
+            )
+            recorded += 1
+
+    tp = prices.get("tcgplayer")
+    if isinstance(tp, dict) and tp.get("market_price") is not None:
+        record_snapshot(
+            card_id,
+            "tcgplayer",
+            tp["market_price"],
+            tp.get("currency", "USD"),
+            snapshot_date=snapshot_date,
+        )
+        recorded += 1
+
+    psa = prices.get("psa10")
+    if isinstance(psa, dict) and psa.get("price") is not None:
+        record_snapshot(
+            card_id,
+            "psa10",
+            psa["price"],
+            psa.get("currency", "EUR"),
+            snapshot_date=snapshot_date,
+        )
+        recorded += 1
+
+    return recorded
+
+
 def get_latest_prices(card_id: int) -> dict[str, dict[str, Any]]:
     """Return latest snapshot per source, e.g. {'cardmarket': {...}, 'tcgplayer': {...}}."""
     with get_conn() as conn:
@@ -333,15 +413,15 @@ def get_rarities_in_set(set_id: int) -> list[str]:
 def get_priority_card_numbers(set_id: int) -> list[int]:
     """Return card numbers (as ints) of priority rarity cards in a set.
 
-    Priority rarities: Enchanted, Iconic, Epic.
+    Priority rarities: Enchanted, Iconic, Epic (matched case-insensitively).
     Used to calculate which API pages contain these cards.
     """
-    PRIORITY = ("Enchanted", "Iconic", "Epic")
+    priority_lower = ("enchanted", "iconic", "epic")
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT card_number FROM cards WHERE set_id=? AND rarity IN ({}) "
-            "AND card_number IS NOT NULL".format(",".join("?" * len(PRIORITY))),
-            [set_id] + list(PRIORITY),
+            "SELECT card_number FROM cards WHERE set_id=? AND LOWER(rarity) IN ({}) "
+            "AND card_number IS NOT NULL".format(",".join("?" * len(priority_lower))),
+            [set_id] + list(priority_lower),
         ).fetchall()
         return sorted(int(r["card_number"]) for r in rows if r["card_number"].isdigit())
 

@@ -31,18 +31,18 @@ A local web app for tracking Disney Lorcana card prices across Cardmarket (EU) a
 python -m src.snapshot
 ```
 
-### Targeted snapshot (priority rarities: Iconic, Enchanted, Promo)
+### Targeted snapshot (priority rarities: Iconic, Enchanted, Epic, Promo)
 ```bash
 python -m src.targeted_snapshot
-python -m src.targeted_snapshot --budget 95  # custom API call budget
+python -m src.targeted_snapshot --budget 82  # default API call budget (paired with 18 sealed = 100/day)
 python -m src.targeted_snapshot --dry-run    # preview without API calls
 ```
 
 The targeted snapshot is budget-aware and prioritises fetching prices for
-high-value rarities (Iconic, Enchanted, Promo) within the free-tier daily
-limit of 100 API calls. It fetches only the pages where these cards live
-(typically pages 10-13 of each set) before using remaining budget on other
-pages.
+high-value rarities (Iconic, Enchanted, Epic, Promo) within the free-tier daily
+limit of 100 API calls (`82` targeted + `18` sealed). It refreshes set metadata
+daily, fetches priority pages across all sets first, and spends remaining budget
+on lower-rarity pages newest-released sets first.
 
 ## Data Storage
 Price snapshots are stored in SQLite (`data/prices.db`). A daily cron job fetches current prices for all tracked cards and stores them for historical trending.

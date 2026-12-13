@@ -204,7 +204,7 @@ class CardmarketAPI:
         """Fetch all Lorcana sealed products, handling pagination.
 
         Returns normalised sealed-product dicts with prices inline.
-        Each page returns 20 products; there are ~8 pages (~140 products total).
+        Each page returns 20 products (299 products / 15 pages observed 2026-12-13).
         """
         all_products: list[dict[str, Any]] = []
         page = 1

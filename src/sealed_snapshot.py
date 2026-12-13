@@ -4,13 +4,13 @@ Fetches all sealed products (Booster Boxes, Decks, TCG boxes, etc.) from the
 Cardmarket API and stores both the product metadata and a daily price snapshot.
 
 Strategy:
-1. Fetch all sealed products via paginated /lorcana/products (8 pages x 20 = ~140 products)
+1. Fetch all sealed products via paginated /lorcana/products (20 products/page)
 2. Upsert each product into the DB
 3. Record a price snapshot for each product (lowest, 7d_avg, 30d_avg, per-country lows)
 
 Usage:
     python -m src.sealed_snapshot
-    python -m src.sealed_snapshot --budget 10      # leave margin over 8 pages
+    python -m src.sealed_snapshot --budget 18      # covers ~300+ products with headroom
     python -m src.sealed_snapshot --force          # re-run even if today's snapshot exists
     python -m src.sealed_snapshot --dry-run
     python -m src.sealed_snapshot --max-runtime 600
@@ -30,7 +30,7 @@ log = logging.getLogger("lorcana.sealed_snapshot")
 
 PRODUCTS_PER_PAGE = 20
 
-DEFAULT_BUDGET = 10
+DEFAULT_BUDGET = 18
 
 DEFAULT_MAX_RUNTIME = 600
 
@@ -139,9 +139,14 @@ def main(argv=None) -> int:
              args.budget, args.max_runtime, REQUEST_TIMEOUT)
 
     if args.dry_run:
-        est_pages = 8
-        log.info("[DRY RUN] Would fetch %d pages of /lorcana/products and store %d products.",
-                 est_pages, est_pages * PRODUCTS_PER_PAGE)
+        known_products = len(database.get_sealed_products())
+        est_pages = max(1, (known_products + PRODUCTS_PER_PAGE - 1) // PRODUCTS_PER_PAGE)
+        log.info(
+            "[DRY RUN] Would fetch ~%d pages of /lorcana/products (budget: %d) for ~%d products.",
+            est_pages,
+            args.budget,
+            known_products or est_pages * PRODUCTS_PER_PAGE,
+        )
         return 0
 
     page = 1
@@ -197,6 +202,12 @@ def main(argv=None) -> int:
 
         log.info("  Stored %d products from page %d (total so far: %d)",
                  len(items), page, stats["products_stored"])
+
+        meta = data.get("meta", {}) if isinstance(data, dict) else {}
+        total_pages = meta.get("last_page") or meta.get("total_pages")
+        if total_pages and page >= total_pages:
+            log.info("Page %d reached last_page (%s) — end of pagination.", page, total_pages)
+            break
 
         if len(items) < PRODUCTS_PER_PAGE:
             log.info("Page %d returned %d items (< %d) — last page.",
