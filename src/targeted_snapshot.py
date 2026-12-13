@@ -65,6 +65,8 @@ MAX_CONSECUTIVE_FAILURES = 3
 
 MAX_EMPTY_SET_PROBES = 2
 
+MAX_PAGES_PER_SET = 100
+
 _store_secondary = False
 
 
@@ -146,17 +148,19 @@ def _store_card_with_prices(
 
 
 def _extract_api_card_count(data: Any, page: int, item_count: int) -> int:
-    """Infer a safe lower-bound card count from a paginated cards response."""
+    """Infer a safe lower-bound card count from a paginated cards response.
+
+    Uses only established pagination keys (meta.last_page / meta.total_pages)
+    capped at MAX_PAGES_PER_SET, or page-1 item count when total_pages is absent.
+    """
     meta = data.get("meta", {}) if isinstance(data, dict) else {}
     if isinstance(meta, dict):
-        total = meta.get("total")
-        if isinstance(total, int) and total > 0:
-            return total
         total_pages = meta.get("last_page") or meta.get("total_pages")
         if isinstance(total_pages, int) and total_pages > 1:
-            return (total_pages - 1) * CARDS_PER_PAGE + 1
+            clamped_pages = min(total_pages, MAX_PAGES_PER_SET)
+            return (clamped_pages - 1) * CARDS_PER_PAGE + 1
     if page == 1 and item_count > 0:
-        return item_count
+        return min(item_count, MAX_PAGES_PER_SET * CARDS_PER_PAGE)
     return 0
 
 
@@ -385,10 +389,10 @@ def _set_sort_key(s: dict[str, Any]) -> tuple[str, int]:
 
 
 def _get_total_pages(card_count: int) -> int:
-    """Estimate total pages for a set based on card count."""
+    """Estimate total pages for a set based on card count, capped at MAX_PAGES_PER_SET."""
     if card_count <= 0:
         return 0
-    return (card_count + CARDS_PER_PAGE - 1) // CARDS_PER_PAGE
+    return min(MAX_PAGES_PER_SET, (card_count + CARDS_PER_PAGE - 1) // CARDS_PER_PAGE)
 
 
 def _already_snapshotted_today(today: str) -> int:
@@ -432,16 +436,14 @@ def _get_priority_pages(s: dict[str, Any]) -> list[int]:
         return list(range(max(1, total_pages - 2), total_pages + 1))
     if "promo" in rars:
         return list(range(1, total_pages + 1))
-    if total_pages >= 10:
+    if not rars or total_pages >= 10:
         log.info(
-            "    Set %s (id=%d): DB has no priority rarities but %d pages — fetching last 3 pages",
+            "    Set %s (id=%d): fetching tail priority pages for %d-page set",
             s.get("name", "?"),
             s["id"],
             total_pages,
         )
         return list(range(max(1, total_pages - 2), total_pages + 1))
-    if not rars:
-        return list(range(1, min(total_pages, 3) + 1))
     return []
 
 

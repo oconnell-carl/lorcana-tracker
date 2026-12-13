@@ -39,14 +39,60 @@ def _make_api_card(
 
 
 def test_combined_default_budgets_respect_daily_quota() -> None:
+    assert targeted_snapshot.DEFAULT_BUDGET == 82
+    assert sealed_snapshot.DEFAULT_BUDGET == 18
     combined = targeted_snapshot.DEFAULT_BUDGET + sealed_snapshot.DEFAULT_BUDGET
     assert combined <= 100
     assert sealed_snapshot.DEFAULT_BUDGET >= 16
 
     targeted_sig = inspect.signature(main.run_targeted_snapshot)
     sealed_sig = inspect.signature(main.run_sealed_snapshot)
-    assert targeted_sig.parameters["budget"].default == targeted_snapshot.DEFAULT_BUDGET
-    assert sealed_sig.parameters["budget"].default == sealed_snapshot.DEFAULT_BUDGET
+    targeted_default = targeted_sig.parameters["budget"].default
+    sealed_default = sealed_sig.parameters["budget"].default
+    assert getattr(targeted_default, "default", targeted_default) == targeted_snapshot.DEFAULT_BUDGET
+    assert getattr(sealed_default, "default", sealed_default) == sealed_snapshot.DEFAULT_BUDGET
+
+
+def test_unpopulated_mid_size_set_uses_tail_priority_pages_and_page_cap(
+    tmp_path: pathlib.Path, monkeypatch: Any
+) -> None:
+    db_file = tmp_path / "prices.db"
+    monkeypatch.setattr(database, "DB_PATH", str(db_file))
+    database.init_db()
+
+    mid_id = database.upsert_set(
+        {
+            "cardmarket_id": 601,
+            "name": "Mid Set",
+            "code": "16MID",
+            "release_date": "2026-10-01",
+            "card_count": 140,
+        }
+    )
+    small_id = database.upsert_set(
+        {
+            "cardmarket_id": 602,
+            "name": "Small Set",
+            "code": "PR6",
+            "release_date": "2026-10-01",
+            "card_count": 30,
+        }
+    )
+    mid_set = database.get_set(mid_id)
+    small_set = database.get_set(small_id)
+    assert mid_set is not None and small_set is not None
+    assert targeted_snapshot._get_priority_pages(mid_set) == [5, 6, 7]
+    assert targeted_snapshot._get_priority_pages(small_set) == [1, 2]
+    assert targeted_snapshot._get_total_pages(10**9) == targeted_snapshot.MAX_PAGES_PER_SET
+    assert targeted_snapshot._extract_api_card_count({"meta": {"last_page": 10**6}}, 1, 20) == (
+        (targeted_snapshot.MAX_PAGES_PER_SET - 1) * targeted_snapshot.CARDS_PER_PAGE + 1
+    )
+
+    assert targeted_snapshot._is_released({"release_date": "2026-10-01"}, "2026-12-13") is True
+    assert targeted_snapshot._is_released({"release_date": "2026-12-13"}, "2026-12-13") is True
+    assert targeted_snapshot._is_released({"release_date": "2027-01-01"}, "2026-12-13") is False
+    assert targeted_snapshot._is_released({"release_date": ""}, "2026-12-13") is True
+    assert targeted_snapshot._is_released({"release_date": None}, "2026-12-13") is True
 
 
 def test_targeted_snapshot_refreshes_sets_and_captures_rare_casing(

@@ -183,7 +183,9 @@ def status() -> dict[str, Any]:
 
 
 @app.get("/api/snapshot/targeted")
-def run_targeted_snapshot(budget: int = targeted_snapshot_mod.DEFAULT_BUDGET) -> dict[str, Any]:
+def run_targeted_snapshot(
+    budget: int = Query(default=targeted_snapshot_mod.DEFAULT_BUDGET, ge=1, le=100),
+) -> dict[str, Any]:
     """Run the targeted snapshot job (priority rarities only)."""
     import io
 
@@ -223,7 +225,9 @@ def list_sealed_products(
 
 
 @app.get("/api/sealed/snapshot")
-def run_sealed_snapshot(budget: int = sealed_snapshot_mod.DEFAULT_BUDGET) -> dict[str, Any]:
+def run_sealed_snapshot(
+    budget: int = Query(default=sealed_snapshot_mod.DEFAULT_BUDGET, ge=1, le=100),
+) -> dict[str, Any]:
     """Run the sealed products snapshot job.
 
     Budget is the number of API calls allowed. The /lorcana/products endpoint
