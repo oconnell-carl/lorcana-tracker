@@ -17,6 +17,7 @@ Usage:
 """
 
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -32,12 +33,60 @@ RAVENSBURGER_CATALOG_URL = "https://api.lorcana.ravensburger.com/v3/catalog/en"
 RAVENSBURGER_AUTH = "Basic bG9yY2FuYS1hcGktcmVhZDpFdkJrMzJkQWtkMzludWt5QVNIMHc2X2FJcVZEcHpJenVrS0lxcDlBNXRlb2c5R3JkQ1JHMUFBaDVSendMdERkYlRpc2k3THJYWDl2Y0FkSTI4S096dw=="
 UNITY_VERSION = "2022.3.51f1"
 
-SET_CODE_TO_NUM = {
-    "1TFC": 1, "2ROF": 2, "3INK": 3, "4URS": 4, "5SSK": 5,
-    "6AZS": 6, "7ARI": 7, "8JAF": 8, "9FAB": 9, "10WHI": 10,
-    "11WSP": 11, "12WIL": 12,
-    "QU1": "Q1", "QU2": "Q2",
-}
+_NUMBERED_SET_CODE_RE = re.compile(r"^(\d+)[A-Za-z]")
+_QUEST_SET_CODE_RE = re.compile(r"^QU(\d+)$", re.IGNORECASE)
+_RAVENSBURGER_SET_ID_RE = re.compile(r"^set(\d+)$", re.IGNORECASE)
+_RAVENSBURGER_QUEST_ID_RE = re.compile(r"^quest(\d+)$", re.IGNORECASE)
+
+
+def _normalize_set_name(name: str | None) -> str:
+    if not name:
+        return ""
+    return name.strip().lower().replace("\u2019", "'")
+
+
+def build_set_name_lookup(card_sets: list[dict[str, Any]]) -> dict[str, int | str]:
+    """Build normalized set name -> set_num lookup from Ravensburger card_sets."""
+    lookup: dict[str, int | str] = {}
+    for card_set in card_sets:
+        if not isinstance(card_set, dict):
+            continue
+        raw_id = str(card_set.get("id") or "").strip()
+        norm_name = _normalize_set_name(card_set.get("name"))
+        if not raw_id or not norm_name:
+            continue
+        set_match = _RAVENSBURGER_SET_ID_RE.match(raw_id)
+        if set_match:
+            lookup[norm_name] = int(set_match.group(1))
+            continue
+        quest_match = _RAVENSBURGER_QUEST_ID_RE.match(raw_id)
+        if quest_match:
+            lookup[norm_name] = f"Q{int(quest_match.group(1))}"
+    return lookup
+
+
+def resolve_set_num(
+    set_code: str | None,
+    set_name: str | None = None,
+    name_to_num: dict[str, int | str] | None = None,
+) -> int | str | None:
+    """Resolve a Cardmarket set code or name to a Ravensburger set identifier.
+
+    Handles numbered main sets (e.g. '1TFC' -> 1, '13ATV' -> 13, '14HYP' -> 14),
+    quest sets (e.g. 'QU1' -> 'Q1', 'QU3' -> 'Q3'), and falls back to normalized
+    set name matching when set_code is missing or unmapped.
+    """
+    code = (set_code or "").strip()
+    if code:
+        num_match = _NUMBERED_SET_CODE_RE.match(code)
+        if num_match:
+            return int(num_match.group(1))
+        quest_match = _QUEST_SET_CODE_RE.match(code)
+        if quest_match:
+            return f"Q{int(quest_match.group(1))}"
+    if name_to_num and set_name:
+        return name_to_num.get(_normalize_set_name(set_name))
+    return None
 
 
 def _get_ravensburger_token() -> str:
@@ -57,8 +106,8 @@ def _get_ravensburger_token() -> str:
     return resp.json()["access_token"]
 
 
-def fetch_ravensburger_cards() -> list[dict[str, Any]]:
-    """Fetch all cards from the official Ravensburger Lorcana API."""
+def fetch_ravensburger_catalog() -> tuple[list[dict[str, Any]], dict[str, int | str]]:
+    """Fetch cards and set-name lookup from the official Ravensburger Lorcana API."""
     log.info("Fetching token from Ravensburger SSO...")
     token = _get_ravensburger_token()
 
@@ -80,8 +129,19 @@ def fetch_ravensburger_cards() -> list[dict[str, Any]]:
     for _category, cards in cards_dict.items():
         all_cards.extend(cards)
 
-    log.info("Received %d cards from Ravensburger API", len(all_cards))
-    return all_cards
+    name_to_num = build_set_name_lookup(data.get("card_sets", []))
+    log.info(
+        "Received %d cards and %d set mappings from Ravensburger API",
+        len(all_cards),
+        len(name_to_num),
+    )
+    return all_cards, name_to_num
+
+
+def fetch_ravensburger_cards() -> list[dict[str, Any]]:
+    """Fetch all cards from the official Ravensburger Lorcana API."""
+    cards, _name_to_num = fetch_ravensburger_catalog()
+    return cards
 
 
 def parse_card_identifier(identifier: str) -> tuple[int | None, Any | None]:
@@ -107,9 +167,23 @@ def parse_card_identifier(identifier: str) -> tuple[int | None, Any | None]:
     return None, None
 
 
+def _is_base_set_identifier(identifier: str) -> bool:
+    """Return True when the card identifier has a numeric set total (e.g. '1/204 EN 14')."""
+    parts = identifier.strip().split()
+    if not parts or "/" not in parts[0]:
+        return False
+    denom = parts[0].split("/", 1)[1]
+    return denom.isdigit()
+
+
 def build_lookup(ravensburger_cards: list[dict[str, Any]]) -> dict[tuple[Any, int], dict[str, str]]:
-    """Build a lookup dict keyed by (set_num, card_num) -> {full_name, subtitle, name}."""
-    lookup = {}
+    """Build a lookup dict keyed by (set_num, card_num) -> {full_name, subtitle, name}.
+
+    Numeric-denominator base cards (e.g. '1/204 EN 14') take precedence over
+    promo/special-denominator variants (e.g. '1/RPH EN 14', '1/P4 EN 14').
+    """
+    lookup: dict[tuple[Any, int], dict[str, str]] = {}
+    is_base_entry: dict[tuple[Any, int], bool] = {}
     for card in ravensburger_cards:
         identifier = card.get("card_identifier", "")
         card_num, set_num = parse_card_identifier(identifier)
@@ -119,14 +193,16 @@ def build_lookup(ravensburger_cards: list[dict[str, Any]]) -> dict[tuple[Any, in
         name = card.get("name", "")
         subtitle = card.get("subtitle", "") or ""
         full_name = f"{name} - {subtitle}" if subtitle else name
+        is_base = _is_base_set_identifier(identifier)
 
         key = (set_num, card_num)
-        if key not in lookup:
+        if key not in lookup or (is_base and not is_base_entry.get(key, False)):
             lookup[key] = {
                 "full_name": full_name,
                 "name": name,
                 "subtitle": subtitle,
             }
+            is_base_entry[key] = is_base
 
     return lookup
 
@@ -139,7 +215,7 @@ def run_enrichment(dry_run: bool = False) -> None:
         conn.commit()
     log.info("Migration: subtitle + full_name columns ensured on cards table")
 
-    ravensburger_cards = fetch_ravensburger_cards()
+    ravensburger_cards, name_to_num = fetch_ravensburger_catalog()
     lookup = build_lookup(ravensburger_cards)
     log.info("Lookup built: %d entries", len(lookup))
 
@@ -150,10 +226,9 @@ def run_enrichment(dry_run: bool = False) -> None:
                    s.code AS set_code, s.name AS set_name
             FROM cards c
             JOIN sets s ON c.set_id = s.id
-            WHERE s.code IS NOT NULL
             """
         ).fetchall()
-        log.info("Database has %d cards with set codes", len(rows))
+        log.info("Database has %d cards across sets", len(rows))
 
         matched = 0
         updated = 0
@@ -162,8 +237,9 @@ def run_enrichment(dry_run: bool = False) -> None:
 
         for row in rows:
             set_code = row["set_code"]
+            set_name = row["set_name"]
             card_number = row["card_number"]
-            set_num = SET_CODE_TO_NUM.get(set_code)
+            set_num = resolve_set_num(set_code, set_name, name_to_num)
 
             if not set_num:
                 no_match += 1

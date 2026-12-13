@@ -117,7 +117,11 @@ def set_cards(set_id: int) -> dict[str, Any]:
             api_cards = api_mod.get_api().get_cards_in_set(s["cardmarket_id"])
             for c in api_cards:
                 c["set_id"] = set_id
-                database.upsert_card(c)
+                card_id = database.upsert_card(c)
+                database.record_card_prices(card_id, c.get("prices", {}))
+            if len(api_cards) > (s.get("card_count") or 0):
+                database.update_set_card_count(set_id, len(api_cards))
+                s = database.get_set(set_id) or s
             cards = database.get_cards_in_set(set_id)
         except api_mod.APIError as e:
             log.warning("API error fetching cards: %s", e)
@@ -179,7 +183,7 @@ def status() -> dict[str, Any]:
 
 
 @app.get("/api/snapshot/targeted")
-def run_targeted_snapshot(budget: int = 95) -> dict[str, Any]:
+def run_targeted_snapshot(budget: int = targeted_snapshot_mod.DEFAULT_BUDGET) -> dict[str, Any]:
     """Run the targeted snapshot job (priority rarities only)."""
     import io
 
@@ -219,12 +223,12 @@ def list_sealed_products(
 
 
 @app.get("/api/sealed/snapshot")
-def run_sealed_snapshot(budget: int = 10) -> dict[str, Any]:
+def run_sealed_snapshot(budget: int = sealed_snapshot_mod.DEFAULT_BUDGET) -> dict[str, Any]:
     """Run the sealed products snapshot job.
 
     Budget is the number of API calls allowed. The /lorcana/products endpoint
-    is paginated (20 per page, 8 pages = ~140 products). A budget of 8-10
-    covers one full run with safety margin.
+    is paginated (20 per page, ~15 pages = ~300 products). The default budget
+    covers one full run with headroom while keeping combined daily runs <= 100.
     """
     import io
 
