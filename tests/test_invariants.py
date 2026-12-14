@@ -1,6 +1,7 @@
 """Structural invariant tests enforcing cstack code quality guardrails."""
 
 import ast
+import configparser
 import importlib
 import io
 import ipaddress
@@ -29,13 +30,6 @@ SUPPRESSION_PATTERN = re.compile(
 )
 
 LAYER_0_LEAF = {"database", "api"}
-LAYER_1_JOBS = {
-    "snapshot",
-    "targeted_snapshot",
-    "sealed_snapshot",
-    "enrich_subtitles",
-    "market_report",
-}
 LAYER_2_APP = {"main"}
 
 PRIVATE_IPV4_NETWORKS = (
@@ -46,7 +40,7 @@ PRIVATE_IPV4_NETWORKS = (
 )
 IPV4_CANDIDATE_PATTERN = re.compile(r"(?<![0-9A-Za-z_.])(\d{1,3}(?:\.\d{1,3}){3})(?![0-9A-Za-z_.])")
 TAILNET_DOMAIN_PATTERN = re.compile(
-    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\." + "ts" + r"\." + r"net\b",
+    r"(?<![a-z0-9.-])\.?[a-z0-9-]+(?:\.[a-z0-9-]+)*\." + "ts" + r"\." + r"net\b",
     re.IGNORECASE,
 )
 HOME_PATH_PATTERN = re.compile(r"(?<![A-Za-z0-9_.-])/" + "(?:Users|home)" + r"/[A-Za-z0-9._-]+")
@@ -134,20 +128,51 @@ def _find_private_network_or_local_path_violations(text: str, rel_path: str) -> 
     return violations
 
 
-def _find_mypy_ignore_missing_imports_violations(pyproject_data: dict[str, object]) -> list[str]:
+def _is_truthy_mypy_flag(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "on"}
+    return False
+
+
+def _find_shadowing_mypy_config_violations(repo_root: pathlib.Path) -> list[str]:
+    violations: list[str] = []
+    for name in ("mypy.ini", ".mypy.ini"):
+        if (repo_root / name).exists():
+            violations.append(f"{name} shadows pyproject.toml [tool.mypy] configuration")
+    setup_cfg = repo_root / "setup.cfg"
+    if setup_cfg.is_file():
+        parser = configparser.RawConfigParser(strict=False)
+        parser.read_string(setup_cfg.read_text(encoding="utf-8", errors="replace"))
+        if any(section == "mypy" or section.startswith("mypy-") for section in parser.sections()):
+            violations.append("setup.cfg defines [mypy] section shadowing pyproject.toml [tool.mypy]")
+    return violations
+
+
+def _find_mypy_ignore_missing_imports_violations(
+    pyproject_data: dict[str, object],
+    repo_root: pathlib.Path | None = None,
+) -> list[str]:
+    violations: list[str] = []
+    if repo_root is not None:
+        violations.extend(_find_shadowing_mypy_config_violations(repo_root))
     tool = pyproject_data.get("tool")
     if not isinstance(tool, dict):
-        return ["pyproject.toml is missing [tool.mypy] configuration"]
+        violations.append("pyproject.toml is missing [tool.mypy] configuration")
+        return violations
     mypy_cfg = tool.get("mypy")
     if not isinstance(mypy_cfg, dict):
-        return ["pyproject.toml is missing [tool.mypy] configuration"]
-    violations: list[str] = []
-    if mypy_cfg.get("ignore_missing_imports") is True:
+        violations.append("pyproject.toml is missing [tool.mypy] configuration")
+        return violations
+    if _is_truthy_mypy_flag(mypy_cfg.get("ignore_missing_imports")):
         violations.append("[tool.mypy] must not set ignore_missing_imports = true")
     overrides = mypy_cfg.get("overrides")
     if isinstance(overrides, list):
         for idx, entry in enumerate(overrides):
-            if isinstance(entry, dict) and entry.get("ignore_missing_imports") is True:
+            if isinstance(entry, dict) and _is_truthy_mypy_flag(entry.get("ignore_missing_imports")):
                 module = entry.get("module", "<unspecified>")
                 violations.append(
                     f"[tool.mypy.overrides[{idx}]] (module={module!r}) must not set ignore_missing_imports = true"
@@ -215,10 +240,7 @@ def test_no_private_network_or_local_paths() -> None:
         raw = path.read_bytes()
         if b"\x00" in raw:
             continue
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+        text = raw.decode("utf-8", errors="replace")
         violations.extend(_find_private_network_or_local_path_violations(text, rel))
     assert not violations, "Private network metadata or local workstation paths are forbidden:\n" + "\n".join(
         violations
@@ -266,28 +288,46 @@ def test_private_network_and_local_path_detector_catches_leaks() -> None:
 def test_mypy_does_not_ignore_missing_imports() -> None:
     pyproject_path = REPO_ROOT / "pyproject.toml"
     pyproject_data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    violations = _find_mypy_ignore_missing_imports_violations(pyproject_data)
+    violations = _find_mypy_ignore_missing_imports_violations(pyproject_data, repo_root=REPO_ROOT)
     assert not violations, "Weakened mypy configuration is forbidden:\n" + "\n".join(violations)
 
 
-def test_mypy_config_validator_rejects_ignore_missing_imports() -> None:
-    top_level_bad = tomllib.loads("[tool.mypy]\nignore_missing_imports = true\n")
-    assert _find_mypy_ignore_missing_imports_violations(top_level_bad)
+def test_mypy_config_validator_rejects_ignore_missing_imports(tmp_path: pathlib.Path) -> None:
+    for bad_value in ("true", '"true"', '"True"', '"1"', '"yes"', '"on"', "1"):
+        top_level_bad = tomllib.loads(f"[tool.mypy]\nignore_missing_imports = {bad_value}\n")
+        assert _find_mypy_ignore_missing_imports_violations(top_level_bad), (
+            f"Expected violation for ignore_missing_imports = {bad_value}"
+        )
 
-    override_bad = tomllib.loads(
-        '[tool.mypy]\npython_version = "3.11"\n[[tool.mypy.overrides]]\n'
-        'module = ["external.*"]\nignore_missing_imports = true\n'
-    )
-    assert _find_mypy_ignore_missing_imports_violations(override_bad)
+    for bad_override_value in ("true", '"true"', '"yes"', "1"):
+        override_bad = tomllib.loads(
+            '[tool.mypy]\npython_version = "3.11"\n[[tool.mypy.overrides]]\n'
+            f'module = ["external.*"]\nignore_missing_imports = {bad_override_value}\n'
+        )
+        assert _find_mypy_ignore_missing_imports_violations(override_bad), (
+            f"Expected override violation for ignore_missing_imports = {bad_override_value}"
+        )
 
     missing_section = tomllib.loads("[tool.ruff]\nline-length = 110\n")
     assert _find_mypy_ignore_missing_imports_violations(missing_section)
 
     strict_ok = tomllib.loads(
         '[tool.mypy]\npython_version = "3.11"\nignore_missing_imports = false\n'
-        '[[tool.mypy.overrides]]\nmodule = ["tests.*"]\nignore_missing_imports = false\n'
+        '[[tool.mypy.overrides]]\nmodule = ["tests.*"]\nignore_missing_imports = "false"\n'
     )
-    assert _find_mypy_ignore_missing_imports_violations(strict_ok) == []
+    assert _find_mypy_ignore_missing_imports_violations(strict_ok, repo_root=tmp_path) == []
+
+    for shadow_file, content in (
+        ("mypy.ini", "[mypy]\nignore_missing_imports = True\n"),
+        (".mypy.ini", "[mypy]\nignore_missing_imports = True\n"),
+        ("setup.cfg", "[mypy]\nignore_missing_imports = True\n"),
+    ):
+        shadow_dir = tmp_path / shadow_file.replace(".", "_")
+        shadow_dir.mkdir()
+        (shadow_dir / shadow_file).write_text(content, encoding="utf-8")
+        assert _find_mypy_ignore_missing_imports_violations(strict_ok, repo_root=shadow_dir), (
+            f"Expected shadowing config violation for {shadow_file}"
+        )
 
 
 def test_module_layer_import_boundaries() -> None:
