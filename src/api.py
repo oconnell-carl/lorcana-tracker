@@ -13,6 +13,8 @@ endpoint may provide more data but is heavily rate-limited on the free tier.
 import logging
 import os
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -31,12 +33,31 @@ class APIError(RuntimeError):
     pass
 
 
+class BudgetExhaustedError(APIError):
+    pass
+
+
 class CardmarketAPI:
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(
+        self,
+        timeout: float = DEFAULT_TIMEOUT,
+        retry_guard: Callable[[], bool] | None = None,
+    ) -> None:
         self.key = os.environ.get("RAPIDAPI_KEY", "").strip()
         self.host = os.environ.get("RAPIDAPI_HOST", DEFAULT_HOST).strip()
         self.client = httpx.Client(timeout=timeout)
         self._timeout = timeout
+        self.retry_guard = retry_guard
+
+    @contextmanager
+    def with_retry_guard(self, guard: Callable[[], bool] | None) -> Iterator[None]:
+        """Temporarily bind a budget check invoked before HTTP 429 retries."""
+        previous = getattr(self, "retry_guard", None)
+        self.retry_guard = guard
+        try:
+            yield
+        finally:
+            self.retry_guard = previous
 
     @property
     def available(self) -> bool:
@@ -64,6 +85,9 @@ class CardmarketAPI:
         if r.status_code == 200:
             return r.json()
         elif r.status_code == 429:
+            retry_guard = getattr(self, "retry_guard", None)
+            if retry_guard is not None and not retry_guard():
+                raise BudgetExhaustedError("daily RapidAPI call budget reached before 429 retry")
             log.warning("Rate limited by RapidAPI (429), waiting 60s...")
             time.sleep(60)
             try:
