@@ -20,7 +20,6 @@ import argparse
 import logging
 import sys
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 from . import api as api_mod
@@ -54,6 +53,12 @@ class Budget:
         self.used += n
         if self.used >= self.limit:
             log.warning("API call budget reached (%d/%d)", self.used, self.limit)
+
+    def try_spend(self, n: int = 1) -> bool:
+        if not self.can_spend(n):
+            return False
+        self.spend(n)
+        return True
 
 
 class RuntimeGuard:
@@ -104,12 +109,22 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Sealed Lorcana product price snapshot")
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
                         help=f"API call budget (default: {DEFAULT_BUDGET}, ~1 per page)")
+    parser.add_argument(
+        "--daily-limit",
+        type=int,
+        default=None,
+        help="Shared daily RapidAPI ceiling override (defaults to LORCANA_DAILY_API_LIMIT or 100)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print plan without making API calls")
     parser.add_argument("--max-runtime", type=int, default=DEFAULT_MAX_RUNTIME,
                         help=f"Hard runtime limit in seconds (default: {DEFAULT_MAX_RUNTIME})")
     parser.add_argument("--force", action="store_true",
                         help="Run even if snapshots already exist for today")
     args = parser.parse_args(argv)
+    if args.budget < 0:
+        parser.error("--budget must be >= 0")
+    if args.daily_limit is not None and args.daily_limit < 0:
+        parser.error("--daily-limit must be >= 0")
 
     database.init_db()
     api = api_mod.get_api()
@@ -117,7 +132,7 @@ def main(argv=None) -> int:
         log.warning("No RAPIDAPI_KEY set; skipping live fetch. Cached data will be used.")
         return 0
 
-    today = datetime.now(UTC).date().isoformat()
+    today = database.utc_today()
 
     existing = database.sealed_snapshot_exists(today)
     if existing > 0 and not args.force:
@@ -125,7 +140,12 @@ def main(argv=None) -> int:
                  existing)
         return 0
 
-    budget = Budget(args.budget)
+    budget = database.SharedDailyBudget(
+        args.budget,
+        daily_limit=args.daily_limit,
+        usage_date=today,
+        persist=not args.dry_run,
+    )
     runtime = RuntimeGuard(args.max_runtime)
     stats = {"products_stored": 0, "snapshots_stored": 0}
 
@@ -135,90 +155,113 @@ def main(argv=None) -> int:
         pass
 
     log.info("=== Sealed Products Snapshot for %s ===", today)
-    log.info("Budget: %d API calls | Max runtime: %ds | Request timeout: %.0fs",
-             args.budget, args.max_runtime, REQUEST_TIMEOUT)
+    log.info(
+        "Budget: %d run / %d shared daily (%d already used today) | Max runtime: %ds | Request timeout: %.0fs",
+        budget.limit,
+        budget.daily_limit,
+        budget.daily_used(),
+        args.max_runtime,
+        REQUEST_TIMEOUT,
+    )
 
     if args.dry_run:
         known_products = len(database.get_sealed_products())
         est_pages = max(1, (known_products + PRODUCTS_PER_PAGE - 1) // PRODUCTS_PER_PAGE)
+        planned_pages = min(est_pages, budget.remaining())
         log.info(
-            "[DRY RUN] Would fetch ~%d pages of /lorcana/products (budget: %d) for ~%d products.",
+            "[DRY RUN] Would fetch ~%d/%d pages of /lorcana/products (run budget: %d, daily remaining: %d) for ~%d products.",
+            planned_pages,
             est_pages,
             args.budget,
+            budget.daily_remaining(),
             known_products or est_pages * PRODUCTS_PER_PAGE,
         )
         return 0
 
     page = 1
     consecutive_failures = 0
-    while True:
-        if runtime.expired():
-            log.warning("Runtime limit (%ds) reached, stopping. elapsed=%.1fs",
-                        runtime.max_seconds, runtime.elapsed())
-            break
-        if not budget.can_spend(1):
-            log.warning("API call budget exhausted before page %d", page)
-            break
-
-        params = {"page": page} if page > 1 else None
-        log.info("Fetching /lorcana/products page %d (budget: %d left, runtime: %.0fs left)...",
-                 page, budget.remaining(), runtime.remaining())
-
-        try:
-            data = api._get("/lorcana/products", params=params)
-        except api_mod.APIError as e:
-            log.warning("API error on page %d: %s", page, e)
-            consecutive_failures += 1
-            budget.spend(1)
-            if consecutive_failures >= 3:
-                log.error("Too many consecutive failures, aborting.")
+    with api.with_retry_guard(budget.try_spend):
+        while True:
+            if runtime.expired():
+                log.warning("Runtime limit (%ds) reached, stopping. elapsed=%.1fs",
+                            runtime.max_seconds, runtime.elapsed())
                 break
-            time.sleep(REQUEST_DELAY)
-            continue
-
-        budget.spend(1)
-
-        if data is None:
-            consecutive_failures += 1
-            log.warning("No data returned for page %d (consecutive failures: %d)",
-                        page, consecutive_failures)
-            if consecutive_failures >= 3:
-                log.error("Too many consecutive failures, aborting.")
+            if not budget.try_spend(1):
+                log.warning(
+                    "API call budget exhausted before page %d (run: %d/%d, shared daily: %d/%d)",
+                    page,
+                    budget.used,
+                    budget.limit,
+                    budget.daily_used(),
+                    budget.daily_limit,
+                )
                 break
-            time.sleep(REQUEST_DELAY)
-            continue
 
-        items = data.get("data", []) if isinstance(data, dict) else data
-        if not items:
-            log.info("Page %d returned no items — end of pagination.", page)
-            break
+            params = {"page": page} if page > 1 else None
+            log.info("Fetching /lorcana/products page %d (budget: %d left, runtime: %.0fs left)...",
+                     page, budget.remaining(), runtime.remaining())
 
-        consecutive_failures = 0
-        for it in items:
-            if not isinstance(it, dict):
+            try:
+                data = api._get("/lorcana/products", params=params)
+            except api_mod.BudgetExhaustedError as e:
+                log.warning("Budget exhausted during retry on page %d: %s", page, e)
+                break
+            except api_mod.APIError as e:
+                log.warning("API error on page %d: %s", page, e)
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    log.error("Too many consecutive failures, aborting.")
+                    break
+                time.sleep(REQUEST_DELAY)
                 continue
-            product = api._normalise_sealed_product(it)
-            _record_product_snapshot(product, today, stats)
 
-        log.info("  Stored %d products from page %d (total so far: %d)",
-                 len(items), page, stats["products_stored"])
+            if data is None:
+                consecutive_failures += 1
+                log.warning("No data returned for page %d (consecutive failures: %d)",
+                            page, consecutive_failures)
+                if consecutive_failures >= 3:
+                    log.error("Too many consecutive failures, aborting.")
+                    break
+                time.sleep(REQUEST_DELAY)
+                continue
 
-        meta = data.get("meta", {}) if isinstance(data, dict) else {}
-        total_pages = meta.get("last_page") or meta.get("total_pages")
-        if total_pages and page >= total_pages:
-            log.info("Page %d reached last_page (%s) — end of pagination.", page, total_pages)
-            break
+            items = data.get("data", []) if isinstance(data, dict) else data
+            if not items:
+                log.info("Page %d returned no items — end of pagination.", page)
+                break
 
-        if len(items) < PRODUCTS_PER_PAGE:
-            log.info("Page %d returned %d items (< %d) — last page.",
-                     page, len(items), PRODUCTS_PER_PAGE)
-            break
+            consecutive_failures = 0
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                product = api._normalise_sealed_product(it)
+                _record_product_snapshot(product, today, stats)
 
-        page += 1
-        time.sleep(REQUEST_DELAY)
+            log.info("  Stored %d products from page %d (total so far: %d)",
+                     len(items), page, stats["products_stored"])
+
+            meta = data.get("meta", {}) if isinstance(data, dict) else {}
+            total_pages = meta.get("last_page") or meta.get("total_pages")
+            if total_pages and page >= total_pages:
+                log.info("Page %d reached last_page (%s) — end of pagination.", page, total_pages)
+                break
+
+            if len(items) < PRODUCTS_PER_PAGE:
+                log.info("Page %d returned %d items (< %d) — last page.",
+                         page, len(items), PRODUCTS_PER_PAGE)
+                break
+
+            page += 1
+            time.sleep(REQUEST_DELAY)
 
     log.info("\n=== Sealed Products Snapshot Summary ===")
-    log.info("API calls used: %d / %d", budget.used, budget.limit)
+    log.info(
+        "API calls used: %d / %d (shared daily: %d / %d)",
+        budget.used,
+        budget.limit,
+        budget.daily_used(),
+        budget.daily_limit,
+    )
     log.info("Runtime: %.1fs / %ds", runtime.elapsed(), runtime.max_seconds)
     log.info("Products stored: %d", stats["products_stored"])
     log.info("Price snapshots stored: %d", stats["snapshots_stored"])

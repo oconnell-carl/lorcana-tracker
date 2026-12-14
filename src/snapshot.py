@@ -14,7 +14,6 @@ import argparse
 import logging
 import sys
 import time
-from datetime import UTC, datetime
 
 from . import api as api_mod
 from . import database
@@ -25,94 +24,172 @@ LORCANA_API_URL = "https://api.lorcana-api.com/cards/all"
 
 DAILY_CALL_BUDGET = 95
 
+PAGE_SIZE = 20
 
-class Budget:
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.used = 0
+REQUEST_DELAY = 0.3
 
+SET_DELAY = 0.5
+
+
+class Budget(database.SharedDailyBudget):
     def spend(self, n: int = 1) -> None:
-        self.used += n
-        if self.used >= self.limit:
-            raise RuntimeError(f"API call budget reached ({self.limit}); stopping.")
+        if not self.try_spend(n):
+            raise RuntimeError(
+                f"API call budget reached (run: {self.used}/{self.limit}, "
+                f"daily: {self.daily_used()}/{self.daily_limit}); stopping."
+            )
 
 
-def refresh_sets(api: api_mod.CardmarketAPI, budget: Budget) -> int:
+def refresh_sets(api: api_mod.CardmarketAPI, budget: database.SharedDailyBudget) -> int:
     log.info("Fetching Lorcana sets...")
-    sets = api.get_sets()
-    budget.spend(1)
+    if not api.available:
+        log.warning("No RAPIDAPI_KEY set; skipping set refresh.")
+        return 0
+
     count = 0
-    for s in sets:
-        database.upsert_set(s)
-        count += 1
+    page = 1
+    while True:
+        if not budget.try_spend(1):
+            log.warning(
+                "API call budget exhausted before sets page %d (run: %d/%d, daily: %d/%d).",
+                page,
+                budget.used,
+                budget.limit,
+                budget.daily_used(),
+                budget.daily_limit,
+            )
+            break
+
+        params = {"page": page} if page > 1 else None
+        try:
+            data = api._get("/lorcana/episodes", params=params)
+        except api_mod.BudgetExhaustedError as e:
+            log.warning("Budget exhausted during sets page %d: %s", page, e)
+            break
+        except api_mod.APIError as e:
+            log.warning("API error fetching sets page %d: %s", page, e)
+            break
+
+        if data is None:
+            break
+        items = data.get("data", []) if isinstance(data, dict) else data
+        if not items:
+            break
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            database.upsert_set(
+                {
+                    "cardmarket_id": it.get("id"),
+                    "name": it.get("name", ""),
+                    "code": it.get("code") or "",
+                    "release_date": it.get("released_at") or it.get("release_date"),
+                    "card_count": it.get("cards_total") or it.get("cards_printed_total") or 0,
+                    "logo": it.get("logo"),
+                }
+            )
+            count += 1
+
+        meta = data.get("meta", {}) if isinstance(data, dict) else {}
+        total_pages = meta.get("last_page") or meta.get("total_pages")
+        if total_pages and page >= total_pages:
+            break
+        if len(items) < PAGE_SIZE:
+            break
+
+        page += 1
+        time.sleep(REQUEST_DELAY)
+
     log.info("Stored %d sets.", count)
     return count
 
 
-def refresh_cards_and_prices(api: api_mod.CardmarketAPI, budget: Budget) -> int:
-    """Fetch all cards from all sets. Prices come inline with card listing."""
+def refresh_cards_and_prices(
+    api: api_mod.CardmarketAPI,
+    budget: database.SharedDailyBudget,
+    today: str | None = None,
+) -> int:
+    """Fetch all cards from all sets page-by-page. Prices come inline with card listing."""
+    if not api.available:
+        log.warning("No RAPIDAPI_KEY set; skipping cards refresh.")
+        return 0
+
     sets = database.get_sets()
     total_cards = 0
     total_snapshots = 0
-    today = datetime.now(UTC).date().isoformat()
+    snapshot_day = today or database.utc_today()
+    budget_exhausted = False
 
     for s in sets:
-        cm_id = s["cardmarket_id"]
+        if budget_exhausted:
+            break
+        cm_id = s.get("cardmarket_id")
+        if not cm_id:
+            continue
         log.info("Fetching cards for set %s (%s)...", s.get("name"), cm_id)
-        try:
-            cards = api.get_cards_in_set(cm_id)
-        except api_mod.APIError as e:
-            log.warning("API error for set %s: %s", cm_id, e)
+        page = 1
+        while True:
+            if not budget.try_spend(1):
+                log.warning(
+                    "API call budget exhausted before set %s page %d (run: %d/%d, daily: %d/%d).",
+                    s.get("name"),
+                    page,
+                    budget.used,
+                    budget.limit,
+                    budget.daily_used(),
+                    budget.daily_limit,
+                )
+                budget_exhausted = True
+                break
+
+            params = {"page": page} if page > 1 else None
+            try:
+                data = api._get(f"/lorcana/episodes/{cm_id}/cards", params=params)
+            except api_mod.BudgetExhaustedError as e:
+                log.warning("Budget exhausted during set %s page %d: %s", s.get("name"), page, e)
+                budget_exhausted = True
+                break
+            except api_mod.APIError as e:
+                log.warning("API error for set %s page %d: %s", cm_id, page, e)
+                break
+
+            if data is None:
+                break
+            items = data.get("data", []) if isinstance(data, dict) else data
+            if not items:
+                break
+
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                card = api._normalise_card(it)
+                card["set_id"] = s["id"]
+                card_id = database.upsert_card(card)
+                total_cards += 1
+                total_snapshots += database.record_card_prices(
+                    card_id, card.get("prices", {}), snapshot_date=snapshot_day
+                )
+
+            meta = data.get("meta", {}) if isinstance(data, dict) else {}
+            total_pages = meta.get("last_page") or meta.get("total_pages")
+            if total_pages and page >= total_pages:
+                break
+            if len(items) < PAGE_SIZE:
+                break
+
+            page += 1
+            time.sleep(REQUEST_DELAY)
+
+        if budget_exhausted:
             break
-        budget.spend(1)
-
-        for card in cards:
-            card["set_id"] = s["id"]
-            card_id = database.upsert_card(card)
-            total_cards += 1
-
-            prices = card.get("prices", {})
-            cm = prices.get("cardmarket")
-            if cm and cm.get("lowest_near_mint") is not None:
-                eu_price = cm.get("lowest_near_mint_EU_only")
-                price_to_store = eu_price if eu_price is not None else cm["lowest_near_mint"]
-                database.record_snapshot(
-                    card_id, "cardmarket", price_to_store,
-                    cm.get("currency", "EUR"), snapshot_date=today,
-                    avg_7d=cm.get("7d_average"),
-                    avg_30d=cm.get("30d_average"),
-                    available_items=cm.get("available_items"),
-                    lowest_near_mint_raw=cm.get("lowest_near_mint"),
-                )
-                total_snapshots += 1
-
-            tp = prices.get("tcgplayer")
-            if tp and tp.get("market_price") is not None:
-                database.record_snapshot(
-                    card_id, "tcgplayer", tp["market_price"],
-                    tp.get("currency", "USD"), snapshot_date=today
-                )
-                total_snapshots += 1
-
-            psa = prices.get("psa10")
-            if psa and psa.get("price") is not None:
-                database.record_snapshot(
-                    card_id, "psa10", psa["price"],
-                    psa.get("currency", "EUR"), snapshot_date=today
-                )
-                total_snapshots += 1
-
-        time.sleep(0.5)
-
-        if budget.used >= budget.limit:
-            log.warning("Budget hit after set %s.", s.get("name"))
-            break
+        time.sleep(SET_DELAY)
 
     log.info("Stored %d cards, %d price snapshots.", total_cards, total_snapshots)
     return total_snapshots
 
 
-def refresh_prices_only(api: api_mod.CardmarketAPI, budget: Budget) -> int:
+def refresh_prices_only(api: api_mod.CardmarketAPI, budget: database.SharedDailyBudget) -> int:
     """Re-fetch card listings to get fresh prices (same as cards+prices)."""
     return refresh_cards_and_prices(api, budget)
 
@@ -149,7 +226,23 @@ def main(argv=None) -> int:
     parser.add_argument("--sets", action="store_true", help="Only refresh sets")
     parser.add_argument("--cards", action="store_true", help="Refresh card lists and prices")
     parser.add_argument("--prices", action="store_true", help="Re-snapshot prices only")
+    parser.add_argument(
+        "--budget",
+        type=int,
+        default=DAILY_CALL_BUDGET,
+        help=f"Per-run API call budget (default: {DAILY_CALL_BUDGET})",
+    )
+    parser.add_argument(
+        "--daily-limit",
+        type=int,
+        default=None,
+        help="Shared daily RapidAPI ceiling override (defaults to LORCANA_DAILY_API_LIMIT or 100)",
+    )
     args = parser.parse_args(argv)
+    if args.budget < 0:
+        parser.error("--budget must be >= 0")
+    if args.daily_limit is not None and args.daily_limit < 0:
+        parser.error("--daily-limit must be >= 0")
 
     database.init_db()
     api = api_mod.get_api()
@@ -157,16 +250,31 @@ def main(argv=None) -> int:
         log.warning("No RAPIDAPI_KEY set; skipping live fetch. Cached data will be used.")
         return 0
 
-    budget = Budget(DAILY_CALL_BUDGET)
+    today = database.utc_today()
+    budget = Budget(args.budget, daily_limit=args.daily_limit, usage_date=today)
+    log.info(
+        "Snapshot budget: %d run / %d shared daily (%d already used today)",
+        budget.limit,
+        budget.daily_limit,
+        budget.daily_used(),
+    )
     try:
-        do_all = not (args.sets or args.cards or args.prices)
-        if do_all or args.sets:
-            refresh_sets(api, budget)
-        if do_all or args.cards or args.prices:
-            refresh_cards_and_prices(api, budget)
+        with api.with_retry_guard(budget.try_spend):
+            do_all = not (args.sets or args.cards or args.prices)
+            if do_all or args.sets:
+                refresh_sets(api, budget)
+            if do_all or args.cards or args.prices:
+                refresh_cards_and_prices(api, budget, today=today)
         enrich_card_names()
     except RuntimeError as e:
         log.warning("Stopped early: %s", e)
+    log.info(
+        "Snapshot complete. API calls used: %d / %d (shared daily: %d / %d)",
+        budget.used,
+        budget.limit,
+        budget.daily_used(),
+        budget.daily_limit,
+    )
     return 0
 
 

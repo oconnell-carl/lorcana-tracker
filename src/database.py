@@ -1,6 +1,7 @@
 """SQLite database layer for storing Lorcana card data and price snapshots."""
 
 import json as _json
+import logging
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -8,20 +9,28 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+log = logging.getLogger("lorcana.database")
+
 DB_PATH = os.environ.get(
     "LORCANA_DB_PATH",
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "prices.db"),
 )
 
+DEFAULT_DAILY_API_LIMIT = 100
+
+DAILY_API_LIMIT_ENV = "LORCANA_DAILY_API_LIMIT"
+
 
 def _ensure_dir() -> None:
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    parent = os.path.dirname(DB_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
 
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
     _ensure_dir()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
@@ -117,6 +126,12 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_sealed_snap_product ON sealed_price_snapshots(product_id);
             CREATE INDEX IF NOT EXISTS idx_sealed_snap_date ON sealed_price_snapshots(snapshot_date);
+
+            CREATE TABLE IF NOT EXISTS api_daily_usage (
+                usage_date TEXT PRIMARY KEY,
+                call_count INTEGER NOT NULL DEFAULT 0 CHECK (call_count >= 0),
+                updated_at TEXT
+            );
             """
         )
         _add_column_if_missing(conn, "price_snapshots", "avg_7d", "REAL")
@@ -607,3 +622,186 @@ def get_sealed_product_types() -> list[str]:
             "WHERE product_type IS NOT NULL ORDER BY product_type"
         ).fetchall()
         return [r["product_type"] for r in rows]
+
+
+def utc_today() -> str:
+    """Return the current UTC date as YYYY-MM-DD."""
+    return datetime.now(UTC).date().isoformat()
+
+
+def get_daily_api_limit() -> int:
+    """Return the configured shared daily RapidAPI ceiling (default 100)."""
+    raw = os.environ.get(DAILY_API_LIMIT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_DAILY_API_LIMIT
+    try:
+        value = int(raw)
+    except ValueError:
+        log.warning(
+            "Invalid %s=%r; falling back to default %d",
+            DAILY_API_LIMIT_ENV,
+            raw,
+            DEFAULT_DAILY_API_LIMIT,
+        )
+        return DEFAULT_DAILY_API_LIMIT
+    if value < 0:
+        log.warning("Negative %s=%d; clamping daily API limit to 0", DAILY_API_LIMIT_ENV, value)
+        return 0
+    return value
+
+
+def get_daily_api_usage(usage_date: str | None = None) -> int:
+    """Return persisted RapidAPI calls consumed on the given UTC date."""
+    day = usage_date or utc_today()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT call_count FROM api_daily_usage WHERE usage_date = ?",
+            (day,),
+        ).fetchone()
+        return int(row["call_count"]) if row else 0
+
+
+def get_daily_api_remaining(
+    daily_limit: int | None = None,
+    usage_date: str | None = None,
+) -> int:
+    """Return remaining shared RapidAPI calls available for the UTC date."""
+    ceiling = get_daily_api_limit() if daily_limit is None else daily_limit
+    if ceiling < 0:
+        raise ValueError("daily_limit must be >= 0")
+    return max(0, ceiling - get_daily_api_usage(usage_date=usage_date))
+
+
+def try_consume_daily_api_call(
+    n: int = 1,
+    daily_limit: int | None = None,
+    usage_date: str | None = None,
+) -> tuple[bool, int]:
+    """Atomically reserve n RapidAPI calls against the shared SQLite daily ceiling.
+
+    Uses BEGIN IMMEDIATE plus a conditional UPDATE so concurrent processes cannot
+    exceed daily_limit. Returns (allowed, current_daily_count).
+    """
+    if n < 1:
+        raise ValueError("n must be >= 1")
+    ceiling = get_daily_api_limit() if daily_limit is None else daily_limit
+    if ceiling < 0:
+        raise ValueError("daily_limit must be >= 0")
+
+    day = usage_date or utc_today()
+    now = datetime.now(UTC).isoformat()
+    _ensure_dir()
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO api_daily_usage (usage_date, call_count, updated_at)
+            VALUES (?, 0, ?)
+            """,
+            (day, now),
+        )
+        cur = conn.execute(
+            """
+            UPDATE api_daily_usage
+            SET call_count = call_count + ?, updated_at = ?
+            WHERE usage_date = ? AND call_count + ? <= ?
+            """,
+            (n, now, day, n, ceiling),
+        )
+        row = conn.execute(
+            "SELECT call_count FROM api_daily_usage WHERE usage_date = ?",
+            (day,),
+        ).fetchone()
+        conn.execute("COMMIT")
+        current = int(row["call_count"]) if row else 0
+        return (cur.rowcount == 1, current)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+class SharedDailyBudget:
+    """Per-run API budget bounded by the shared SQLite daily RapidAPI ceiling."""
+
+    def __init__(
+        self,
+        limit: int,
+        daily_limit: int | None = None,
+        usage_date: str | None = None,
+        persist: bool = True,
+    ) -> None:
+        if limit < 0:
+            raise ValueError("limit must be >= 0")
+        resolved_daily = get_daily_api_limit() if daily_limit is None else daily_limit
+        if resolved_daily < 0:
+            raise ValueError("daily_limit must be >= 0")
+        self.limit = limit
+        self.daily_limit = resolved_daily
+        self.usage_date = usage_date or utc_today()
+        self.persist = persist
+        self.used = 0
+        self._local_daily_used = 0 if persist else get_daily_api_usage(usage_date=self.usage_date)
+
+    def daily_used(self) -> int:
+        if not self.persist:
+            return self._local_daily_used
+        return get_daily_api_usage(usage_date=self.usage_date)
+
+    def daily_remaining(self) -> int:
+        return max(0, self.daily_limit - self.daily_used())
+
+    def remaining(self) -> int:
+        return min(max(0, self.limit - self.used), self.daily_remaining())
+
+    def can_spend(self, n: int = 1) -> bool:
+        if n < 1:
+            raise ValueError("n must be >= 1")
+        return self.used + n <= self.limit and self.daily_used() + n <= self.daily_limit
+
+    def try_spend(self, n: int = 1) -> bool:
+        if n < 1:
+            raise ValueError("n must be >= 1")
+        if self.used + n > self.limit:
+            return False
+        if not self.persist:
+            if self._local_daily_used + n > self.daily_limit:
+                return False
+            self._local_daily_used += n
+            self.used += n
+            return True
+        allowed, total = try_consume_daily_api_call(
+            n=n,
+            daily_limit=self.daily_limit,
+            usage_date=self.usage_date,
+        )
+        if not allowed:
+            log.warning(
+                "Shared daily RapidAPI budget reached (%d/%d for %s)",
+                total,
+                self.daily_limit,
+                self.usage_date,
+            )
+            return False
+        self.used += n
+        if self.used >= self.limit:
+            log.warning(
+                "Run API call budget reached (%d/%d; shared daily: %d/%d)",
+                self.used,
+                self.limit,
+                total,
+                self.daily_limit,
+            )
+        elif total >= self.daily_limit:
+            log.warning(
+                "Shared daily RapidAPI budget reached (%d/%d for %s)",
+                total,
+                self.daily_limit,
+                self.usage_date,
+            )
+        return True
