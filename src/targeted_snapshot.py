@@ -32,6 +32,8 @@ import argparse
 import logging
 import sys
 import time
+from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from . import api as api_mod
@@ -155,18 +157,66 @@ def _store_card_with_prices(
         deferred_secondary.append((card_id, rarity, card.get("prices", {})))
 
 
+class PageFetchStatus(Enum):
+    """Outcome of fetching a single paginated cards endpoint page."""
+
+    OK = "ok"
+    EMPTY = "empty"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class PageFetchBatch:
+    """Result of fetching a sequence of pages for one set."""
+
+    fetched: list[int]
+    empty_from: int | None
+    failed_pages: list[int]
+    stopped_early: bool
+
+    def covers_target_pages(self, target_pages: list[int]) -> bool:
+        """Return True only when all target_pages completed, tolerating trailing empty pages."""
+        if not target_pages or self.stopped_early or self.failed_pages or not self.fetched:
+            return False
+        fetched_set = set(self.fetched)
+        max_fetched = max(fetched_set)
+        for page in target_pages:
+            if page in fetched_set:
+                continue
+            if self.empty_from is not None and page >= self.empty_from and self.empty_from > max_fetched:
+                continue
+            return False
+        return True
+
+
+def _extract_meta_last_page(data: Any) -> int | None:
+    """Return clamped positive meta.last_page / meta.total_pages when present."""
+    meta = data.get("meta") if isinstance(data, dict) else None
+    if not isinstance(meta, dict):
+        return None
+    raw_last = meta.get("last_page") or meta.get("total_pages")
+    if isinstance(raw_last, int) and not isinstance(raw_last, bool) and raw_last >= 1:
+        return min(raw_last, MAX_PAGES_PER_SET)
+    return None
+
+
+def _record_empty_from(empty_from_by_set: dict[int, int], set_id: int, empty_from: int | None) -> None:
+    """Record the earliest observed empty page boundary for a set."""
+    if empty_from is None:
+        return
+    previous = empty_from_by_set.get(set_id)
+    empty_from_by_set[set_id] = empty_from if previous is None else min(previous, empty_from)
+
+
 def _extract_api_card_count(data: Any, page: int, item_count: int) -> int:
     """Infer a safe lower-bound card count from a paginated cards response.
 
     Uses only established pagination keys (meta.last_page / meta.total_pages)
     capped at MAX_PAGES_PER_SET, or page-1 item count when total_pages is absent.
     """
-    meta = data.get("meta", {}) if isinstance(data, dict) else {}
-    if isinstance(meta, dict):
-        total_pages = meta.get("last_page") or meta.get("total_pages")
-        if isinstance(total_pages, int) and total_pages > 1:
-            clamped_pages = min(total_pages, MAX_PAGES_PER_SET)
-            return (clamped_pages - 1) * CARDS_PER_PAGE + 1
+    total_pages = _extract_meta_last_page(data)
+    if total_pages is not None and total_pages > 1:
+        return (total_pages - 1) * CARDS_PER_PAGE + 1
     if page == 1 and item_count > 0:
         return min(item_count, MAX_PAGES_PER_SET * CARDS_PER_PAGE)
     return 0
@@ -180,8 +230,12 @@ def _fetch_single_page(
     today: str,
     stats: dict[str, int],
     deferred_secondary: list[tuple[int, str, dict[str, Any]]] | None = None,
-) -> bool:
-    """Fetch a single page, store cards/prices. Returns True if data received, False on failure."""
+) -> tuple[PageFetchStatus, int | None]:
+    """Fetch a single page and store cards/prices.
+
+    Returns (status, observed_last_page) distinguishing populated pages, valid
+    empty pages, and fetch errors.
+    """
     params = {"page": page} if page > 1 else None
 
     try:
@@ -190,17 +244,29 @@ def _fetch_single_page(
         raise
     except api_mod.APIError as e:
         log.warning("API error on set cm_id=%d page %d: %s", cm_id, page, e)
-        return False
+        return (PageFetchStatus.ERROR, None)
     except Exception as e:
         log.warning("Unexpected error on set cm_id=%d page %d: %s", cm_id, page, e)
-        return False
+        return (PageFetchStatus.ERROR, None)
 
     if data is None:
-        return False
+        return (PageFetchStatus.ERROR, None)
 
-    items = data.get("data", []) if isinstance(data, dict) else data
+    if isinstance(data, dict):
+        raw_items = data.get("data")
+        if not isinstance(raw_items, list):
+            log.warning("Malformed cards payload on set cm_id=%d page %d", cm_id, page)
+            return (PageFetchStatus.ERROR, None)
+        items = raw_items
+    elif isinstance(data, list):
+        items = data
+    else:
+        log.warning("Unexpected payload type on set cm_id=%d page %d", cm_id, page)
+        return (PageFetchStatus.ERROR, None)
+
+    observed_last_page = _extract_meta_last_page(data)
     if not items:
-        return False
+        return (PageFetchStatus.EMPTY, observed_last_page)
 
     page_has_priority = False
     for it in items:
@@ -218,7 +284,7 @@ def _fetch_single_page(
     if inferred_count > 0:
         database.update_set_card_count(set_id, inferred_count)
 
-    return True
+    return (PageFetchStatus.OK, observed_last_page)
 
 
 def _fetch_pages(
@@ -231,29 +297,38 @@ def _fetch_pages(
     stats: dict[str, int],
     runtime: RuntimeGuard,
     deferred_secondary: list[tuple[int, str, dict[str, Any]]] | None = None,
-) -> list[int]:
+) -> PageFetchBatch:
     """Fetch specific pages from a set and store cards/prices.
 
-    Returns the list of page numbers successfully fetched.
+    Returns a PageFetchBatch recording populated pages, earliest trailing empty
+    page boundary, failed pages, and whether execution stopped early.
     """
     fetched: list[int] = []
+    failed_pages: list[int] = []
+    empty_from: int | None = None
+    stopped_early = False
     consecutive_failures = 0
 
     for page in pages:
+        if empty_from is not None and page >= empty_from:
+            continue
+
         if runtime.expired():
             log.warning(
                 "Runtime limit (%ds) reached, stopping. elapsed=%.1fs",
                 runtime.max_seconds,
                 runtime.elapsed(),
             )
+            stopped_early = True
             break
 
         if not budget.try_spend(1):
             log.warning("Budget exhausted before page %d of set cm_id=%d", page, cm_id)
+            stopped_early = True
             break
 
         try:
-            success = _fetch_single_page(
+            status, observed_last_page = _fetch_single_page(
                 api,
                 cm_id,
                 page,
@@ -264,12 +339,25 @@ def _fetch_pages(
             )
         except api_mod.BudgetExhaustedError as e:
             log.warning("Budget exhausted during retry on set cm_id=%d page %d: %s", cm_id, page, e)
+            stopped_early = True
             break
 
-        if success:
+        if status == PageFetchStatus.OK:
             fetched.append(page)
             consecutive_failures = 0
+            if observed_last_page is not None and observed_last_page >= page:
+                candidate_empty = observed_last_page + 1
+                empty_from = candidate_empty if empty_from is None else min(empty_from, candidate_empty)
+        elif status == PageFetchStatus.EMPTY:
+            consecutive_failures = 0
+            empty_from = page if empty_from is None else min(empty_from, page)
+            log.info(
+                "Reached empty page %d for set cm_id=%d; skipping higher pages",
+                page,
+                cm_id,
+            )
         else:
+            failed_pages.append(page)
             consecutive_failures += 1
             log.warning(
                 "Failed to fetch page %d for set cm_id=%d (consecutive failures: %d)",
@@ -283,11 +371,17 @@ def _fetch_pages(
                     consecutive_failures,
                     cm_id,
                 )
+                stopped_early = True
                 break
 
         time.sleep(REQUEST_DELAY)
 
-    return fetched
+    return PageFetchBatch(
+        fetched=fetched,
+        empty_from=empty_from,
+        failed_pages=failed_pages,
+        stopped_early=stopped_early,
+    )
 
 
 def _refresh_sets(
@@ -460,9 +554,15 @@ def _get_priority_pages(s: dict[str, Any]) -> list[int]:
     return []
 
 
-def _get_remaining_pages(s: dict[str, Any], already_done: set[int]) -> list[int]:
+def _get_remaining_pages(
+    s: dict[str, Any],
+    already_done: set[int],
+    empty_from: int | None = None,
+) -> list[int]:
     """Get pages not yet fetched for a set in ascending page order."""
     total_pages = _get_total_pages(_get_effective_card_count(s))
+    if empty_from is not None:
+        total_pages = min(total_pages, max(0, empty_from - 1))
     if total_pages == 0:
         return []
     all_pages = set(range(1, total_pages + 1))
@@ -561,6 +661,7 @@ def main(argv=None) -> int:
                  len(ordered_sets), sorted(priority_target_sets))
 
         pages_fetched_by_set: dict[int, set[int]] = {}
+        empty_from_by_set: dict[int, int] = {}
         deferred_secondary: list[tuple[int, str, dict[str, Any]]] = []
 
         log.info("\n--- Phase 1: Priority rarity pages from ALL sets (newest first) ---")
@@ -598,10 +699,11 @@ def main(argv=None) -> int:
                 affordable = target_pages[: budget.remaining()]
                 if affordable and budget.try_spend(len(affordable)):
                     pages_fetched_by_set[sid] = set(affordable)
-                    phase1_covered.add(sid)
+                    if len(affordable) == len(target_pages):
+                        phase1_covered.add(sid)
                 continue
 
-            fetched = _fetch_pages(
+            batch = _fetch_pages(
                 api,
                 cm_id,
                 target_pages,
@@ -612,10 +714,17 @@ def main(argv=None) -> int:
                 runtime,
                 deferred_secondary=deferred_secondary,
             )
-            pages_fetched_by_set[sid] = set(fetched)
-            if fetched:
+            pages_fetched_by_set[sid] = set(batch.fetched)
+            _record_empty_from(empty_from_by_set, sid, batch.empty_from)
+            if batch.covers_target_pages(target_pages):
                 phase1_covered.add(sid)
-            log.info("    Got %d/%d pages from %s", len(fetched), len(target_pages), s["name"])
+            log.info(
+                "    Got %d/%d pages from %s (covered=%s)",
+                len(batch.fetched),
+                len(target_pages),
+                s["name"],
+                sid in phase1_covered,
+            )
 
         log.info(
             "Phase 1 complete. API calls used: %d/%d (shared daily: %d/%d) | Budget remaining: %d | Runtime: %.1fs",
@@ -660,9 +769,10 @@ def main(argv=None) -> int:
                 if not budget.try_spend(1):
                     break
                 continue
-            fetched = _fetch_pages(api, cm_id, [1], budget, sid, today, stats, runtime)
-            if fetched:
-                pages_fetched_by_set[sid] = pages_fetched_by_set.get(sid, set()) | set(fetched)
+            batch = _fetch_pages(api, cm_id, [1], budget, sid, today, stats, runtime)
+            _record_empty_from(empty_from_by_set, sid, batch.empty_from)
+            if batch.fetched:
+                pages_fetched_by_set[sid] = pages_fetched_by_set.get(sid, set()) | set(batch.fetched)
                 refreshed = database.get_set(sid)
                 if refreshed:
                     ordered_sets[idx] = refreshed
@@ -675,7 +785,11 @@ def main(argv=None) -> int:
 
             sid = s["id"]
             already_done = pages_fetched_by_set.get(sid, set())
-            remaining = _get_remaining_pages(s, already_done)
+            remaining = _get_remaining_pages(
+                s,
+                already_done,
+                empty_from=empty_from_by_set.get(sid),
+            )
             if not remaining:
                 continue
 
@@ -699,9 +813,10 @@ def main(argv=None) -> int:
                     pages_fetched_by_set[sid] = pages_fetched_by_set.get(sid, set()) | set(affordable)
                 continue
 
-            fetched = _fetch_pages(api, cm_id, affordable, budget, sid, today, stats, runtime)
-            pages_fetched_by_set[sid] = pages_fetched_by_set.get(sid, set()) | set(fetched)
-            log.info("    Got %d/%d pages from %s", len(fetched), len(affordable), s["name"])
+            batch = _fetch_pages(api, cm_id, affordable, budget, sid, today, stats, runtime)
+            pages_fetched_by_set[sid] = pages_fetched_by_set.get(sid, set()) | set(batch.fetched)
+            _record_empty_from(empty_from_by_set, sid, batch.empty_from)
+            log.info("    Got %d/%d pages from %s", len(batch.fetched), len(affordable), s["name"])
 
     log.info(
         "Phase 2 complete. API calls used: %d/%d (shared daily: %d/%d) | Runtime: %.1fs",
