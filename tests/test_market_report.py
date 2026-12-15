@@ -11,14 +11,14 @@ from src import database, market_report
 
 def _count_unescaped_pipes(line: str) -> int:
     count = 0
-    idx = 0
-    while idx < len(line):
-        if line[idx] == "\\" and idx + 1 < len(line) and line[idx + 1] == "|":
-            idx += 2
-            continue
-        if line[idx] == "|":
-            count += 1
-        idx += 1
+    backslashes = 0
+    for ch in line:
+        if ch == "\\":
+            backslashes += 1
+        else:
+            if ch == "|" and backslashes % 2 == 0:
+                count += 1
+            backslashes = 0
     return count
 
 
@@ -41,15 +41,20 @@ def test_md_table_basic_and_empty_rows() -> None:
 def test_md_table_escapes_pipes_and_newlines() -> None:
     table = market_report.md_table(
         ["Card | Name", "Notes"],
-        [["Elsa | Promo", "Line1\nLine2\r\nLine3\rEnd"]],
+        [
+            ["Elsa | Promo", "Line1\nLine2\r\nLine3\rEnd"],
+            ["Spirit \\| Winter", "a\\\\|b"],
+        ],
     )
     lines = table.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 4
     assert lines[0] == "| Card \\| Name | Notes |"
     assert lines[1] == "| --- | --- |"
     assert lines[2] == "| Elsa \\| Promo | Line1 Line2 Line3 End |"
+    assert lines[3] == "| Spirit \\\\\\| Winter | a\\\\\\\\\\|b |"
     for line in lines:
         assert _count_unescaped_pipes(line) == 3
+    assert _count_unescaped_pipes("| Spirit \\\\| Winter |") == 3
 
 
 @settings(max_examples=100)
@@ -61,10 +66,7 @@ def test_md_table_property_preserves_row_count_and_column_boundaries(
     num_cols: int,
     data: st.DataObject,
 ) -> None:
-    cell_text = st.text(
-        alphabet=st.characters(blacklist_characters="\\"),
-        max_size=24,
-    )
+    cell_text = st.text(max_size=24)
     headers = data.draw(st.lists(cell_text, min_size=num_cols, max_size=num_cols))
     rows = data.draw(
         st.lists(st.lists(cell_text, min_size=num_cols, max_size=num_cols), max_size=8)

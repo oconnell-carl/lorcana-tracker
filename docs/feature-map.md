@@ -41,7 +41,7 @@ The single-page web UI (`static/index.html`, `static/app.js`, `static/style.css`
 | `python -m src.targeted_snapshot [--dry-run] [--budget N] [--force]` | Budget-aware daily card snapshot prioritising Iconic/Enchanted/Epic/Promo |
 | `python -m src.sealed_snapshot [--dry-run] [--budget N] [--force]` | Daily sealed product snapshot |
 | `python -m src.snapshot [--sets\|--cards\|--prices]` | Full card snapshot collector |
-| `python -m src.market_report [--date YYYY-MM-DD] [--output PATH]` | Generates daily Telegram HTML market mover report |
+| `python -m src.market_report [--date YYYY-MM-DD] [--output PATH]` | Generates daily Telegram market mover report (HTML headings + Markdown tables for OpenClaw) |
 | `python -m src.enrich_subtitles [--dry-run]` | Enriches card subtitles from the Ravensburger catalog API |
 
 ## Automated runtime smoke verification (`verify:runtime`)
@@ -58,7 +58,7 @@ What it verifies:
 3. Verifies `GET /` serves HTML with `no-cache` headers and no `ETag`.
 4. Verifies `GET /api/status`, `GET /api/sets`, `GET /api/sets/{id}/cards`, `GET /api/cards/{id}`, `GET /api/cards/{id}/history?range=30d`, `GET /api/search?q=...`, `GET /api/sealed`, `GET /api/sealed/{id}`, and `GET /api/sealed/{id}/history?range=all` return exact seeded records.
 5. Verifies boundary/validation rejections: `404` for unknown set/card/sealed IDs, `422` for empty search query `?q=` and invalid history `range=invalid`, and verifies `GET /api/sealed/snapshot` routes to the snapshot handler rather than integer `product_id`.
-6. Verifies `src.market_report.build_report()` runs end-to-end against the seeded temp DB and outputs expected mover HTML.
+6. Verifies `src.market_report.build_report()` runs end-to-end against the seeded temp DB and outputs the expected mover report (HTML headings and Markdown tables).
 7. Shuts down the server cleanly and removes the temporary database directory.
 
 ## Interactive T3 Code preview checklist (for UI changes)

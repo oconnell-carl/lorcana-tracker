@@ -168,7 +168,11 @@ def md_table(headers: Sequence[object], rows: Sequence[Sequence[object]]) -> str
     """Markdown table; OpenClaw renders these as rich Telegram tables."""
 
     def cell(v: object) -> str:
-        return " ".join(str(v).splitlines()).replace("|", "\\|")
+        return (
+            " ".join(str(v).splitlines())
+            .replace("\\", "\\\\")
+            .replace("|", "\\|")
+        )
 
     out = [
         "| " + " | ".join(cell(h) for h in headers) + " |",
