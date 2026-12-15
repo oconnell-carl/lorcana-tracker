@@ -4,7 +4,8 @@ Compares the two most recent cardmarket snapshot dates (day-on-day) and the
 latest snapshot vs ~7 days ago (week-on-week) for premium rarities only:
 Iconic, Enchanted, Epic, Promo, Legendary.
 
-Outputs a Telegram-friendly HTML report to stdout (or --output file).
+Outputs a Telegram-friendly report with HTML headings and Markdown tables
+(for OpenClaw) to stdout (or --output file).
 
 Usage:
     python -m src.market_report
@@ -15,8 +16,10 @@ Usage:
 import argparse
 import os
 import sqlite3
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 DB_PATH = Path(
     os.environ.get(
@@ -161,10 +164,35 @@ def sealed_movers(cur, prev, meta, min_days=2):
     return gainers, losers
 
 
-def fmt_sealed_mover(r):
-    arrow = "🟢" if r["chg"] > 0 else "🔴"
-    return (f"{arrow} <b>{r['name']}</b>\n"
-            f"   €{r['old']:.2f} → €{r['new']:.2f}  ({r['chg']:+.2f}, {r['pct']:+.1f}%)")
+def md_table(headers: Sequence[object], rows: Sequence[Sequence[object]]) -> str:
+    """Markdown table; OpenClaw renders these as rich Telegram tables."""
+
+    def cell(v: object) -> str:
+        return (
+            " ".join(str(v).splitlines())
+            .replace("\\", "\\\\")
+            .replace("|", "\\|")
+        )
+
+    out = [
+        "| " + " | ".join(cell(h) for h in headers) + " |",
+        "|" + "|".join(" --- " for _ in headers) + "|",
+    ]
+    out.extend("| " + " | ".join(cell(c) for c in row) + " |" for row in rows)
+    return "\n".join(out)
+
+
+def sealed_movers_table(rows: Sequence[Mapping[str, Any]]) -> str:
+    body: list[list[str]] = []
+    for r in rows:
+        arrow = "🟢" if r["chg"] > 0 else "🔴"
+        body.append([
+            f"{arrow} {r['name']}",
+            f"€{r['old']:.2f}",
+            f"€{r['new']:.2f}",
+            f"{r['chg']:+.2f} ({r['pct']:+.1f}%)",
+        ])
+    return md_table(["Product", "Was", "Now", "Δ"], body)
 
 
 def card_meta(conn):
@@ -260,22 +288,34 @@ def fmt_card(r, show_set=True):
     return label
 
 
-def fmt_mover(r):
-    arrow = "🟢" if r["chg"] > 0 else "🔴"
-    return (f"{arrow} <b>{fmt_card(r)}</b> [{r['rarity']}]\n"
-            f"   €{r['old']:.2f} → €{r['new']:.2f}  ({r['chg']:+.2f}, {r['pct']:+.1f}%)")
+def movers_table(rows: Sequence[Mapping[str, Any]]) -> str:
+    body: list[list[str]] = []
+    for r in rows:
+        arrow = "🟢" if r["chg"] > 0 else "🔴"
+        body.append([
+            f"{arrow} {fmt_card(r)}",
+            str(r["rarity"]),
+            f"€{r['old']:.2f}",
+            f"€{r['new']:.2f}",
+            f"{r['chg']:+.2f} ({r['pct']:+.1f}%)",
+        ])
+    return md_table(["Card", "Rarity", "Was", "Now", "Δ"], body)
 
 
-def market_overview(cur_avg, prev_avg, meta):
+def market_overview(
+    cur_avg: Mapping[int, tuple[float, int]],
+    prev_avg: Mapping[int, tuple[float, int]],
+    meta: Mapping[int, Mapping[str, Any]],
+) -> str:
     """Per-rarity tracked value: current 7d avg total vs previous 7d avg total."""
     by_rarity: dict[str, list[float]] = {}
     prev_by_rarity: dict[str, list[float]] = {}
     for cid, (avg, _n) in cur_avg.items():
-        r = meta.get(cid, {}).get("rarity", "?")
+        r = str(meta.get(cid, {}).get("rarity", "?"))
         by_rarity.setdefault(r, []).append(avg)
         if cid in prev_avg:
             prev_by_rarity.setdefault(r, []).append(prev_avg[cid][0])
-    lines = []
+    rows: list[list[str]] = []
     for r in TRACKED_RARITIES:
         vals = by_rarity.get(r)
         if not vals:
@@ -284,10 +324,28 @@ def market_overview(cur_avg, prev_avg, meta):
         prev_total = sum(prev_by_rarity.get(r, []))
         delta = total - prev_total if prev_total else 0.0
         pct = (delta / prev_total * 100.0) if prev_total else 0.0
-        sign = "+" if delta >= 0 else ""
-        lines.append(f"• {r}: {len(vals)} cards, €{total:,.0f} avg value "
-                     f"({sign}€{delta:,.0f} / {sign}{pct:.1f}% w/w)")
-    return lines
+        if delta >= 0:
+            d_str = f"+€{delta:,.0f} (+{pct:.1f}%)"
+        else:
+            d_str = f"-€{abs(delta):,.0f} (-{abs(pct):.1f}%)"
+        rows.append([r, str(len(vals)), f"€{total:,.0f}", d_str])
+    return md_table(["Rarity", "Cards", "Avg value", "Δ w/w"], rows)
+
+
+def market_overview_no_week(
+    cur_avg: Mapping[int, tuple[float, int]],
+    meta: Mapping[int, Mapping[str, Any]],
+) -> str:
+    """Per-rarity tracked value when no prior 7d comparison window exists."""
+    by_r: dict[str, list[float]] = {}
+    for cid, (avg, _n) in cur_avg.items():
+        by_r.setdefault(str(meta.get(cid, {}).get("rarity", "?")), []).append(avg)
+    rows = [
+        [r, str(len(vals)), f"€{sum(vals):,.0f}"]
+        for r in TRACKED_RARITIES
+        if (vals := by_r.get(r))
+    ]
+    return md_table(["Rarity", "Cards", "Avg value"], rows)
 
 
 def build_report(as_of=None):
@@ -327,10 +385,10 @@ def build_report(as_of=None):
         parts.append(f"\n<b>Day-on-day movers{gap_note}</b>")
         if gainers:
             parts.append("<b>Top gainers:</b>")
-            parts.extend(fmt_mover(r) for r in gainers[:TOP_N_DAY])
+            parts.append(movers_table(gainers[:TOP_N_DAY]))
         if losers:
             parts.append("<b>Top losers:</b>")
-            parts.extend(fmt_mover(r) for r in losers[:TOP_N_DAY])
+            parts.append(movers_table(losers[:TOP_N_DAY]))
         if not gainers and not losers:
             parts.append("No significant moves (±3% / €0.50 threshold).")
 
@@ -340,18 +398,22 @@ def build_report(as_of=None):
                      f"vs {prev_start}→{prev_end})</b>")
         if wg:
             parts.append("<b>Gainers:</b>")
-            parts.extend(fmt_mover(r) for r in wg[:TOP_N_WEEK])
+            parts.append(movers_table(wg[:TOP_N_WEEK]))
         if wl:
             parts.append("<b>Losers:</b>")
-            parts.extend(fmt_mover(r) for r in wl[:TOP_N_WEEK])
+            parts.append(movers_table(wl[:TOP_N_WEEK]))
         if not wg and not wl:
             parts.append("No significant weekly moves.")
 
     lows = all_time_lows(conn, latest_date, meta)
     if lows:
         parts.append(f"\n<b>📉 At all-time tracked lows ({len(lows)} cards):</b>")
-        for r in lows[:TOP_N_LOWS]:
-            parts.append(f"• {fmt_card(r)} [{r['rarity']}] — €{r['price']:.2f}")
+        parts.append(
+            md_table(
+                ["Card", "Rarity", "Price"],
+                [[fmt_card(r), r["rarity"], f"€{r['price']:.2f}"] for r in lows[:TOP_N_LOWS]],
+            )
+        )
 
     smeta = sealed_meta(conn)
     sealed_cur = sealed_avg_window(conn, cur_start, latest_date)
@@ -374,12 +436,12 @@ def build_report(as_of=None):
         sd_l = sorted((r for r in sd_rows if r["chg"] < 0), key=lambda r: r["pct"])[:5]
         if sd_g or sd_l:
             parts.append("<b>Day-on-day:</b>")
-            parts.extend(fmt_sealed_mover(r) for r in sd_g + sd_l)
+            parts.append(sealed_movers_table(sd_g + sd_l))
         if sealed_prev:
             swg, swl = sealed_movers(sealed_cur, sealed_prev, smeta)
             if swg or swl:
                 parts.append("<b>Week-on-week (7d avg):</b>")
-                parts.extend(fmt_sealed_mover(r) for r in (swg[:5] + swl[:5]))
+                parts.append(sealed_movers_table(swg[:5] + swl[:5]))
             if not (sd_g or sd_l or swg or swl):
                 parts.append("No significant sealed moves.")
         boxes = sorted(
@@ -388,26 +450,36 @@ def build_report(as_of=None):
             key=lambda x: -x[1])
         if boxes:
             parts.append("<b>Booster Box prices (7d avg):</b>")
-            parts.extend(f"• {name} — €{avg:,.0f}" for name, avg in boxes[:8])
+            parts.append(
+                md_table(
+                    ["Booster Box", "7d avg"],
+                    [[name, f"€{avg:,.0f}"] for name, avg in boxes[:8]],
+                )
+            )
 
     if prev_date:
         shifts = supply_shifts(latest, previous, meta)
         if shifts:
             parts.append("\n<b>📦 Supply drops (possible buyouts):</b>")
-            for r in shifts:
-                parts.append(f"• {fmt_card(r, show_set=False)} [{r['rarity']}] — "
-                             f"{r['old']} → {r['new']} listings (€{r['price']:.2f})")
+            parts.append(
+                md_table(
+                    ["Card", "Rarity", "Listings", "Price"],
+                    [
+                        [
+                            fmt_card(r, show_set=False),
+                            r["rarity"],
+                            f"{r['old']} → {r['new']}",
+                            f"€{r['price']:.2f}",
+                        ]
+                        for r in shifts
+                    ],
+                )
+            )
         parts.append("\n<b>Market overview (7d avg tracked value, w/w):</b>")
         if have_week:
-            parts.extend(market_overview(cur_avg, prev_avg, meta))
+            parts.append(market_overview(cur_avg, prev_avg, meta))
         else:
-            by_r: dict[str, list[float]] = {}
-            for cid, (avg, _n) in cur_avg.items():
-                by_r.setdefault(meta.get(cid, {}).get("rarity", "?"), []).append(avg)
-            for r in TRACKED_RARITIES:
-                vals = by_r.get(r)
-                if vals:
-                    parts.append(f"• {r}: {len(vals)} cards, €{sum(vals):,.0f} avg value")
+            parts.append(market_overview_no_week(cur_avg, meta))
 
     conn.close()
     return "\n".join(parts)

@@ -17,7 +17,7 @@ This repository uses the **cstack** software factory. Read `REVIEW.md` before ju
 - **Snapshot & report commands:**
   - `python -m src.targeted_snapshot --dry-run` (budget-aware card snapshot)
   - `python -m src.sealed_snapshot --dry-run` (sealed products snapshot)
-  - `python -m src.market_report` (daily Telegram-formatted HTML market report)
+  - `python -m src.market_report` (daily Telegram market report with HTML headings and Markdown tables for OpenClaw)
   - `python -m src.enrich_subtitles --dry-run` (Ravensburger catalog subtitle enrichment)
 
 ## Quality checks & guardrails
