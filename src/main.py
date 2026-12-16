@@ -1,6 +1,8 @@
 """FastAPI app serving the Lorcana price tracker UI and JSON API."""
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,16 @@ log = logging.getLogger("lorcana.main")
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="Lorcana Price Tracker", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    database.init_db()
+    log.info("Database initialized at %s", database.DB_PATH)
+    if not api_mod.get_api().available:
+        log.warning("RAPIDAPI_KEY not set; running in cached/offline mode.")
+    yield
+
+
+app = FastAPI(title="Lorcana Price Tracker", version="0.1.0", lifespan=lifespan)
 
 class NoCacheHTMLMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
@@ -37,14 +48,6 @@ class NoCacheHTMLMiddleware(BaseHTTPMiddleware):
 app.add_middleware(NoCacheHTMLMiddleware)
 
 RANGE_DAYS = {"30d": 30, "3m": 90, "6m": 180, "1y": 365, "all": None}
-
-
-@app.on_event("startup")
-def _startup() -> None:
-    database.init_db()
-    log.info("Database initialized at %s", database.DB_PATH)
-    if not api_mod.get_api().available:
-        log.warning("RAPIDAPI_KEY not set; running in cached/offline mode.")
 
 
 @app.get("/")
