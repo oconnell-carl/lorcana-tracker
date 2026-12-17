@@ -5,6 +5,7 @@ import configparser
 import importlib
 import io
 import ipaddress
+import math
 import os
 import pathlib
 import re
@@ -13,6 +14,8 @@ import subprocess
 import sys
 import tokenize
 import tomllib
+from collections.abc import Sequence
+from decimal import Decimal, InvalidOperation
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 GUARDED_DIRS = ("src", "tests", "scripts")
@@ -44,6 +47,20 @@ TAILNET_DOMAIN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 HOME_PATH_PATTERN = re.compile(r"(?<![A-Za-z0-9_.-])/" + "(?:Users|home)" + r"/[A-Za-z0-9._-]+")
+
+CLAIMS_DOMAIN_CONSTANTS: tuple[tuple[str, str], ...] = (
+    ("src/database.py", "DEFAULT_DAILY_API_LIMIT"),
+    ("src/snapshot.py", "DAILY_CALL_BUDGET"),
+    ("src/targeted_snapshot.py", "DEFAULT_BUDGET"),
+    ("src/sealed_snapshot.py", "DEFAULT_BUDGET"),
+    ("src/market_report.py", "MIN_PRICE"),
+    ("src/market_report.py", "MAX_PRICE"),
+)
+DECISIONS_TOKEN_PATTERN = re.compile(
+    r"(?P<module>(?<![A-Za-z0-9_./-])src/[A-Za-z0-9_/]+\.py(?!(?:\.[A-Za-z0-9_]|[A-Za-z0-9_/-])))"
+    r"|(?P<const>(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]*)\s*(?<![=!<>:])=(?!=)\s*"
+    r"(?P<value>[+-]?\d+(?:[_,]\d+)*(?:\.\d+(?:_\d+)*)?)(?!(?:\.\d|[0-9A-Za-z_]))"
+)
 
 
 def _iter_python_files() -> list[pathlib.Path]:
@@ -196,6 +213,113 @@ def _find_layer_import_violations(src_dir: pathlib.Path) -> list[str]:
                 violations.append(
                     f"{rel_display}:{lineno}: non-app module '{top_module}' must not import 'src.{target}'"
                 )
+    return violations
+
+
+def _extract_numeric_literal(node: ast.expr) -> Decimal | None:
+    if isinstance(node, ast.Constant):
+        value = node.value
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return Decimal(value)
+        if isinstance(value, float) and math.isfinite(value):
+            return Decimal(str(value))
+        return None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        operand = _extract_numeric_literal(node.operand)
+        if operand is None:
+            return None
+        return -operand if isinstance(node.op, ast.USub) else operand
+    return None
+
+
+def _extract_module_numeric_constants(source: str, filename: str = "<memory>") -> dict[str, Decimal]:
+    tree = ast.parse(source, filename=filename)
+    constants: dict[str, Decimal] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            value = _extract_numeric_literal(node.value)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    if value is None:
+                        constants.pop(target.id, None)
+                    else:
+                        constants[target.id] = value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            value = _extract_numeric_literal(node.value)
+            if value is None:
+                constants.pop(node.target.id, None)
+            else:
+                constants[node.target.id] = value
+    return constants
+
+
+def _extract_documented_module_constants(decisions_text: str) -> dict[tuple[str, str], list[Decimal]]:
+    bindings: dict[tuple[str, str], list[Decimal]] = {}
+    current_module: str | None = None
+    for line in decisions_text.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith(("#", "- ", "* ", "|")):
+            current_module = None
+        for match in DECISIONS_TOKEN_PATTERN.finditer(line):
+            module = match.group("module")
+            if module is not None:
+                current_module = module
+                continue
+            if current_module is None:
+                continue
+            const_name = match.group("const")
+            raw_value = match.group("value")
+            if const_name is None or raw_value is None:
+                continue
+            normalized = raw_value.replace("_", "").replace(",", "")
+            try:
+                parsed_value = Decimal(normalized)
+            except InvalidOperation:
+                continue
+            bindings.setdefault((current_module, const_name), []).append(parsed_value)
+    return bindings
+
+
+def _find_claims_constant_doc_violations(
+    repo_root: pathlib.Path,
+    tracked_constants: Sequence[tuple[str, str]] = CLAIMS_DOMAIN_CONSTANTS,
+) -> list[str]:
+    decisions_path = repo_root / "docs" / "decisions.md"
+    if not decisions_path.is_file():
+        return ["docs/decisions.md is missing"]
+
+    documented = _extract_documented_module_constants(decisions_path.read_text(encoding="utf-8"))
+    constants_by_module: dict[str, dict[str, Decimal]] = {}
+    violations: list[str] = []
+
+    for rel_path, const_name in tracked_constants:
+        module_path = repo_root / rel_path
+        if not module_path.is_file():
+            violations.append(f"{rel_path}: claims module file is missing")
+            continue
+        if rel_path not in constants_by_module:
+            constants_by_module[rel_path] = _extract_module_numeric_constants(
+                module_path.read_text(encoding="utf-8"),
+                filename=str(module_path),
+            )
+        actual = constants_by_module[rel_path].get(const_name)
+        if actual is None:
+            violations.append(f"{rel_path}: missing numeric module-level constant {const_name!r}")
+            continue
+        doc_values = documented.get((rel_path, const_name), [])
+        if not doc_values:
+            violations.append(
+                f"{rel_path}: {const_name} = {actual} is not documented with its module and value in docs/decisions.md"
+            )
+            continue
+        mismatched = [str(val) for val in doc_values if val != actual]
+        if mismatched:
+            violations.append(
+                f"{rel_path}: {const_name} = {actual} diverges from docs/decisions.md (documented: {', '.join(mismatched)})"
+            )
+
     return violations
 
 
@@ -454,3 +578,65 @@ def test_dotenv_loads_before_module_level_env_reads(tmp_path: pathlib.Path) -> N
         "/override/path.db",
         custom_base,
     ]
+
+
+def test_claims_domain_constants_pinned_to_decisions() -> None:
+    violations = _find_claims_constant_doc_violations(REPO_ROOT)
+    assert not violations, "Claims-path domain constants diverged from docs/decisions.md:\n" + "\n".join(
+        violations
+    )
+
+
+def test_claims_domain_constants_validator_detects_drift(tmp_path: pathlib.Path) -> None:
+    src_dir = tmp_path / "src"
+    docs_dir = tmp_path / "docs"
+    src_dir.mkdir()
+    docs_dir.mkdir()
+
+    tracked = (
+        ("src/alpha.py", "QUOTA"),
+        ("src/beta.py", "QUOTA"),
+        ("src/pricing.py", "FLOOR"),
+        ("src/pricing.py", "CEILING"),
+    )
+
+    (src_dir / "alpha.py").write_text("QUOTA = 42\n", encoding="utf-8")
+    (src_dir / "beta.py").write_text("QUOTA: int = 7\n", encoding="utf-8")
+    (src_dir / "pricing.py").write_text("FLOOR = 1.5\nCEILING = 5_000.0\n", encoding="utf-8")
+    (docs_dir / "decisions.md").write_text(
+        "- **Quotas:** `src/alpha.py` (`QUOTA = 42`) and `src/beta.py` (`QUOTA = 7`).\n"
+        "- **Pricing (`src/pricing.py`):** `FLOOR = 1.5` and `CEILING = 5,000`.\n",
+        encoding="utf-8",
+    )
+    assert _find_claims_constant_doc_violations(tmp_path, tracked) == []
+
+    (src_dir / "alpha.py").write_text("QUOTA = 43\n", encoding="utf-8")
+    drift = _find_claims_constant_doc_violations(tmp_path, tracked)
+    assert len(drift) == 1 and "src/alpha.py: QUOTA = 43 diverges" in drift[0]
+
+    (src_dir / "alpha.py").write_text("QUOTA = 7\n", encoding="utf-8")
+    (src_dir / "beta.py").write_text("QUOTA = 42\n", encoding="utf-8")
+    swapped = _find_claims_constant_doc_violations(tmp_path, tracked)
+    assert len(swapped) == 2
+    assert any("src/alpha.py: QUOTA = 7 diverges" in v for v in swapped)
+    assert any("src/beta.py: QUOTA = 42 diverges" in v for v in swapped)
+
+    (src_dir / "alpha.py").write_text("QUOTA = 42\n", encoding="utf-8")
+    (src_dir / "beta.py").write_text("QUOTA = 7\n", encoding="utf-8")
+    (docs_dir / "decisions.md").write_text(
+        "- **Quotas:** `src/alpha.py` (`QUOTA = 42`) and `src/beta.py` (`QUOTA = 7`).\n"
+        "- **Stale:** `src/alpha.py` (`QUOTA = 99`).\n"
+        "- **Pricing (`src/pricing.py`):** `FLOOR = 1.5`.\n",
+        encoding="utf-8",
+    )
+    stale_and_missing = _find_claims_constant_doc_violations(tmp_path, tracked)
+    assert len(stale_and_missing) == 2
+    assert any("src/alpha.py: QUOTA = 42 diverges" in v for v in stale_and_missing)
+    assert any("src/pricing.py: CEILING = 5000.0 is not documented" in v for v in stale_and_missing)
+
+    (src_dir / "pricing.py").write_text("FLOOR = True\nCEILING = 5_000.0\n", encoding="utf-8")
+    non_numeric = _find_claims_constant_doc_violations(tmp_path, tracked)
+    assert any("src/pricing.py: missing numeric module-level constant 'FLOOR'" in v for v in non_numeric)
+
+    (docs_dir / "decisions.md").unlink()
+    assert _find_claims_constant_doc_violations(tmp_path, tracked) == ["docs/decisions.md is missing"]
