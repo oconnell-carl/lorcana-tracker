@@ -1,8 +1,8 @@
 """FastAPI app serving the Lorcana price tracker UI and JSON API."""
 
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -95,18 +95,85 @@ def _attach_sealed_prices(product: dict[str, Any]) -> dict[str, Any]:
     return product
 
 
+def _lazy_load_with_budget(
+    api: api_mod.CardmarketAPI,
+    resource_label: str,
+    fetch: Callable[[], list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    daily_limit = database.get_daily_api_limit()
+    budget = database.SharedDailyBudget(daily_limit, daily_limit=daily_limit)
+    if not budget.try_spend(1):
+        log.warning(
+            "Skipping live RapidAPI fetch for %s: shared daily budget exhausted (%d/%d).",
+            resource_label,
+            budget.daily_used(),
+            budget.daily_limit,
+        )
+        return []
+
+    first_page_reserved = True
+    budget_exhausted = False
+
+    def call_guard() -> bool:
+        nonlocal first_page_reserved, budget_exhausted
+        if first_page_reserved:
+            first_page_reserved = False
+            return True
+        if budget.try_spend(1):
+            return True
+        budget_exhausted = True
+        return False
+
+    def retry_guard() -> bool:
+        nonlocal budget_exhausted
+        if budget.try_spend(1):
+            return True
+        budget_exhausted = True
+        return False
+
+    with ExitStack() as stack:
+        with_call_guard = getattr(api, "with_call_guard", None)
+        if callable(with_call_guard):
+            stack.enter_context(with_call_guard(call_guard))
+        with_retry_guard = getattr(api, "with_retry_guard", None)
+        if callable(with_retry_guard):
+            stack.enter_context(with_retry_guard(retry_guard))
+        try:
+            items = fetch()
+        except api_mod.BudgetExhaustedError as e:
+            log.warning(
+                "Shared daily RapidAPI budget exhausted while fetching %s (%d/%d): %s",
+                resource_label,
+                budget.daily_used(),
+                budget.daily_limit,
+                e,
+            )
+            return []
+        except api_mod.APIError as e:
+            log.warning("API error fetching %s: %s", resource_label, e)
+            return []
+
+    if budget_exhausted:
+        log.warning(
+            "Shared daily RapidAPI budget reached during %s lazy-load (%d/%d); returning partial results.",
+            resource_label,
+            budget.daily_used(),
+            budget.daily_limit,
+        )
+    return items
+
+
 @app.get("/api/sets")
 def list_sets() -> dict[str, Any]:
+    api = api_mod.get_api()
     sets = database.get_sets()
-    if not sets and api_mod.get_api().available:
-        try:
-            api_sets = api_mod.get_api().get_sets()
+    if not sets and api.available:
+        api_sets = _lazy_load_with_budget(api, "sets", api.get_sets)
+        if api_sets:
             for s in api_sets:
                 database.upsert_set(s)
             sets = database.get_sets()
-        except api_mod.APIError as e:
-            log.warning("API error fetching sets: %s", e)
-    return {"sets": sets, "api_available": api_mod.get_api().available}
+    return {"sets": sets, "api_available": api.available}
 
 
 @app.get("/api/sets/{set_id}/cards")
@@ -115,9 +182,15 @@ def set_cards(set_id: int) -> dict[str, Any]:
     if not s:
         raise HTTPException(status_code=404, detail="Set not found")
     cards = database.get_cards_in_set(set_id)
-    if not cards and api_mod.get_api().available and s.get("cardmarket_id"):
-        try:
-            api_cards = api_mod.get_api().get_cards_in_set(s["cardmarket_id"])
+    api = api_mod.get_api()
+    if not cards and api.available and s.get("cardmarket_id"):
+        cm_set_id = s["cardmarket_id"]
+        api_cards = _lazy_load_with_budget(
+            api,
+            f"set {set_id} cards",
+            lambda: api.get_cards_in_set(cm_set_id),
+        )
+        if api_cards:
             for c in api_cards:
                 c["set_id"] = set_id
                 card_id = database.upsert_card(c)
@@ -126,8 +199,6 @@ def set_cards(set_id: int) -> dict[str, Any]:
                 database.update_set_card_count(set_id, len(api_cards))
                 s = database.get_set(set_id) or s
             cards = database.get_cards_in_set(set_id)
-        except api_mod.APIError as e:
-            log.warning("API error fetching cards: %s", e)
     cards = [_attach_prices(c) for c in cards]
     return {"set": s, "cards": cards}
 

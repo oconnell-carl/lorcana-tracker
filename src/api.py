@@ -15,6 +15,7 @@ import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -37,27 +38,80 @@ class BudgetExhaustedError(APIError):
     pass
 
 
+_RETRY_GUARDS: ContextVar[dict[int, Callable[[], bool] | None] | None] = ContextVar(
+    "lorcana_api_retry_guards", default=None
+)
+_CALL_GUARDS: ContextVar[dict[int, Callable[[], bool] | None] | None] = ContextVar(
+    "lorcana_api_call_guards", default=None
+)
+
+
 class CardmarketAPI:
     def __init__(
         self,
         timeout: float = DEFAULT_TIMEOUT,
         retry_guard: Callable[[], bool] | None = None,
+        call_guard: Callable[[], bool] | None = None,
     ) -> None:
         self.key = os.environ.get("RAPIDAPI_KEY", "").strip()
         self.host = os.environ.get("RAPIDAPI_HOST", DEFAULT_HOST).strip()
         self.client = httpx.Client(timeout=timeout)
         self._timeout = timeout
-        self.retry_guard = retry_guard
+        self._retry_guard = retry_guard
+        self._call_guard = call_guard
+
+    @property
+    def retry_guard(self) -> Callable[[], bool] | None:
+        scoped = _RETRY_GUARDS.get()
+        if scoped is not None and id(self) in scoped:
+            return scoped[id(self)]
+        return getattr(self, "_retry_guard", None)
+
+    @retry_guard.setter
+    def retry_guard(self, guard: Callable[[], bool] | None) -> None:
+        self._retry_guard = guard
 
     @contextmanager
     def with_retry_guard(self, guard: Callable[[], bool] | None) -> Iterator[None]:
-        """Temporarily bind a budget check invoked before HTTP 429 retries."""
-        previous = getattr(self, "retry_guard", None)
-        self.retry_guard = guard
+        """Temporarily bind a thread-safe budget check invoked before HTTP 429 retries."""
+        current = _RETRY_GUARDS.get()
+        updated = {} if current is None else dict(current)
+        updated[id(self)] = guard
+        token = _RETRY_GUARDS.set(updated)
         try:
             yield
         finally:
-            self.retry_guard = previous
+            _RETRY_GUARDS.reset(token)
+
+    @property
+    def call_guard(self) -> Callable[[], bool] | None:
+        scoped = _CALL_GUARDS.get()
+        if scoped is not None and id(self) in scoped:
+            return scoped[id(self)]
+        return getattr(self, "_call_guard", None)
+
+    @call_guard.setter
+    def call_guard(self, guard: Callable[[], bool] | None) -> None:
+        self._call_guard = guard
+
+    @contextmanager
+    def with_call_guard(self, guard: Callable[[], bool] | None) -> Iterator[None]:
+        """Temporarily bind a thread-safe budget check invoked before paginated get_sets/get_cards_in_set requests."""
+        current = _CALL_GUARDS.get()
+        updated = {} if current is None else dict(current)
+        updated[id(self)] = guard
+        token = _CALL_GUARDS.set(updated)
+        try:
+            yield
+        finally:
+            _CALL_GUARDS.reset(token)
+
+    def _consume_call_guard(self, label: str) -> bool:
+        guard = self.call_guard
+        if guard is not None and not guard():
+            log.warning("API call budget exhausted before %s", label)
+            return False
+        return True
 
     @property
     def available(self) -> bool:
@@ -111,8 +165,16 @@ class CardmarketAPI:
         out: list[dict[str, Any]] = []
         page = 1
         while True:
+            if not self._consume_call_guard(f"sets page {page}"):
+                break
+            if page > 1:
+                time.sleep(0.3)
             params = {"page": page} if page > 1 else None
-            data = self._get("/lorcana/episodes", params=params)
+            try:
+                data = self._get("/lorcana/episodes", params=params)
+            except BudgetExhaustedError as e:
+                log.warning("API call budget exhausted during sets page %d: %s", page, e)
+                break
             if data is None:
                 break
             items = data.get("data", []) if isinstance(data, dict) else data
@@ -129,10 +191,13 @@ class CardmarketAPI:
                     "card_count": it.get("cards_total") or it.get("cards_printed_total") or 0,
                     "logo": it.get("logo"),
                 })
+            meta = data.get("meta", {}) if isinstance(data, dict) else {}
+            total_pages = meta.get("last_page") or meta.get("total_pages")
+            if total_pages and page >= total_pages:
+                break
             if len(items) < 20:
                 break
             page += 1
-            time.sleep(0.3)
         return out
 
     def get_cards_in_set(self, set_id: int) -> list[dict[str, Any]]:
@@ -143,8 +208,21 @@ class CardmarketAPI:
         all_cards: list[dict[str, Any]] = []
         page = 1
         while True:
+            if not self._consume_call_guard(f"set {set_id} cards page {page}"):
+                break
+            if page > 1:
+                time.sleep(0.3)
             params = {"page": page} if page > 1 else None
-            data = self._get(f"/lorcana/episodes/{set_id}/cards", params=params)
+            try:
+                data = self._get(f"/lorcana/episodes/{set_id}/cards", params=params)
+            except BudgetExhaustedError as e:
+                log.warning(
+                    "API call budget exhausted during set %s cards page %d: %s",
+                    set_id,
+                    page,
+                    e,
+                )
+                break
             if data is None:
                 break
             items = data.get("data", []) if isinstance(data, dict) else data
@@ -162,7 +240,6 @@ class CardmarketAPI:
             if len(items) < 20:
                 break
             page += 1
-            time.sleep(0.3)
 
         return all_cards
 
