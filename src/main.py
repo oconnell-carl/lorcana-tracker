@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -131,13 +131,7 @@ def _lazy_load_with_budget(
         budget_exhausted = True
         return False
 
-    with ExitStack() as stack:
-        with_call_guard = getattr(api, "with_call_guard", None)
-        if callable(with_call_guard):
-            stack.enter_context(with_call_guard(call_guard))
-        with_retry_guard = getattr(api, "with_retry_guard", None)
-        if callable(with_retry_guard):
-            stack.enter_context(with_retry_guard(retry_guard))
+    with api.with_call_guard(call_guard), api.with_retry_guard(retry_guard):
         try:
             items = fetch()
         except api_mod.BudgetExhaustedError as e:

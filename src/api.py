@@ -191,10 +191,6 @@ class CardmarketAPI:
                     "card_count": it.get("cards_total") or it.get("cards_printed_total") or 0,
                     "logo": it.get("logo"),
                 })
-            meta = data.get("meta", {}) if isinstance(data, dict) else {}
-            total_pages = meta.get("last_page") or meta.get("total_pages")
-            if total_pages and page >= total_pages:
-                break
             if len(items) < 20:
                 break
             page += 1
