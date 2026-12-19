@@ -22,8 +22,8 @@ The single-page web UI (`static/index.html`, `static/app.js`, `static/style.css`
 | `GET /` | Serves `static/index.html` with `Cache-Control: no-cache, no-store, must-revalidate` |
 | `GET /static/*` | Serves static JS/CSS assets |
 | `GET /api/status` | Reports `api_available`, `db_path`, `set_count`, `card_count`, `sealed_count` |
-| `GET /api/sets` | Lists sets (lazy-populates from RapidAPI only when DB is empty and key is set) |
-| `GET /api/sets/{set_id}/cards` | Lists cards with latest attached prices for a set (`404` if missing) |
+| `GET /api/sets` | Lists sets (lazy-populates from RapidAPI within the shared `api_daily_usage` budget only when DB is empty and key is set) |
+| `GET /api/sets/{set_id}/cards` | Lists cards with latest attached prices for a set (lazy-populates within the shared `api_daily_usage` budget on cache miss; `404` if missing) |
 | `GET /api/cards/{card_id}` | Single card details with latest attached prices and `set_name` (`404` if missing) |
 | `GET /api/cards/{card_id}/history` | Card price history grouped by source; `range` validated against `30d\|3m\|6m\|1y\|all` (`422` otherwise) |
 | `GET /api/search?q=...` | Case-insensitive card search (`min_length=1`, `422` if empty) |
