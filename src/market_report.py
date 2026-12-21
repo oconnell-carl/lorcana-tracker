@@ -237,7 +237,7 @@ def movers(latest, previous, meta):
 
 
 def all_time_lows(conn, latest_date, meta):
-    """Cards at their lowest recorded cardmarket price (min 3 snapshots, price >= MIN_PRICE)."""
+    """Cards at their lowest recorded cardmarket price (min 10 snapshots, price >= MIN_PRICE)."""
     q = """
         SELECT s.card_id, s.price,
                (SELECT MIN(p2.price) FROM price_snapshots p2
@@ -307,27 +307,36 @@ def market_overview(
     prev_avg: Mapping[int, tuple[float, int]],
     meta: Mapping[int, Mapping[str, Any]],
 ) -> str:
-    """Per-rarity tracked value: current 7d avg total vs previous 7d avg total."""
+    """Per-rarity tracked value and matched-peer week-over-week change."""
     by_rarity: dict[str, list[float]] = {}
-    prev_by_rarity: dict[str, list[float]] = {}
+    matched_cur_by_rarity: dict[str, list[float]] = {}
+    matched_prev_by_rarity: dict[str, list[float]] = {}
     for cid, (avg, _n) in cur_avg.items():
         r = str(meta.get(cid, {}).get("rarity", "?"))
         by_rarity.setdefault(r, []).append(avg)
         if cid in prev_avg:
-            prev_by_rarity.setdefault(r, []).append(prev_avg[cid][0])
+            prev_val = prev_avg[cid][0]
+            if prev_val > 0:
+                matched_cur_by_rarity.setdefault(r, []).append(avg)
+                matched_prev_by_rarity.setdefault(r, []).append(prev_val)
     rows: list[list[str]] = []
     for r in TRACKED_RARITIES:
         vals = by_rarity.get(r)
         if not vals:
             continue
         total = sum(vals)
-        prev_total = sum(prev_by_rarity.get(r, []))
-        delta = total - prev_total if prev_total else 0.0
-        pct = (delta / prev_total * 100.0) if prev_total else 0.0
-        if delta >= 0:
-            d_str = f"+€{delta:,.0f} (+{pct:.1f}%)"
+        matched_prev = matched_prev_by_rarity.get(r)
+        if not matched_prev:
+            d_str = "—"
         else:
-            d_str = f"-€{abs(delta):,.0f} (-{abs(pct):.1f}%)"
+            matched_cur_total = sum(matched_cur_by_rarity[r])
+            matched_prev_total = sum(matched_prev)
+            delta = matched_cur_total - matched_prev_total
+            pct = (delta / matched_prev_total) * 100.0
+            if delta >= 0:
+                d_str = f"+€{delta:,.0f} (+{pct:.1f}%)"
+            else:
+                d_str = f"-€{abs(delta):,.0f} (-{abs(pct):.1f}%)"
         rows.append([r, str(len(vals)), f"€{total:,.0f}", d_str])
     return md_table(["Rarity", "Cards", "Avg value", "Δ w/w"], rows)
 
@@ -475,10 +484,11 @@ def build_report(as_of=None):
                     ],
                 )
             )
-        parts.append("\n<b>Market overview (7d avg tracked value, w/w):</b>")
         if have_week:
+            parts.append("\n<b>Market overview (7d avg tracked value, w/w):</b>")
             parts.append(market_overview(cur_avg, prev_avg, meta))
         else:
+            parts.append("\n<b>Market overview (7d avg tracked value):</b>")
             parts.append(market_overview_no_week(cur_avg, meta))
 
     conn.close()
