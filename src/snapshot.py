@@ -31,15 +31,6 @@ REQUEST_DELAY = 0.3
 SET_DELAY = 0.5
 
 
-class Budget(database.SharedDailyBudget):
-    def spend(self, n: int = 1) -> None:
-        if not self.try_spend(n):
-            raise RuntimeError(
-                f"API call budget reached (run: {self.used}/{self.limit}, "
-                f"daily: {self.daily_used()}/{self.daily_limit}); stopping."
-            )
-
-
 def refresh_sets(api: api_mod.CardmarketAPI, budget: database.SharedDailyBudget) -> int:
     log.info("Fetching Lorcana sets...")
     if not api.available:
@@ -251,23 +242,20 @@ def main(argv=None) -> int:
         return 0
 
     today = database.utc_today()
-    budget = Budget(args.budget, daily_limit=args.daily_limit, usage_date=today)
+    budget = database.SharedDailyBudget(args.budget, daily_limit=args.daily_limit, usage_date=today)
     log.info(
         "Snapshot budget: %d run / %d shared daily (%d already used today)",
         budget.limit,
         budget.daily_limit,
         budget.daily_used(),
     )
-    try:
-        with api.with_retry_guard(budget.try_spend):
-            do_all = not (args.sets or args.cards or args.prices)
-            if do_all or args.sets:
-                refresh_sets(api, budget)
-            if do_all or args.cards or args.prices:
-                refresh_cards_and_prices(api, budget, today=today)
-        enrich_card_names()
-    except RuntimeError as e:
-        log.warning("Stopped early: %s", e)
+    with api.with_retry_guard(budget.try_spend):
+        do_all = not (args.sets or args.cards or args.prices)
+        if do_all or args.sets:
+            refresh_sets(api, budget)
+        if do_all or args.cards or args.prices:
+            refresh_cards_and_prices(api, budget, today=today)
+    enrich_card_names()
     log.info(
         "Snapshot complete. API calls used: %d / %d (shared daily: %d / %d)",
         budget.used,

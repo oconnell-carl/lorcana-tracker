@@ -38,29 +38,6 @@ REQUEST_TIMEOUT = 15.0
 REQUEST_DELAY = 0.3
 
 
-class Budget:
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.used = 0
-
-    def can_spend(self, n: int = 1) -> bool:
-        return self.used + n <= self.limit
-
-    def remaining(self) -> int:
-        return max(0, self.limit - self.used)
-
-    def spend(self, n: int = 1) -> None:
-        self.used += n
-        if self.used >= self.limit:
-            log.warning("API call budget reached (%d/%d)", self.used, self.limit)
-
-    def try_spend(self, n: int = 1) -> bool:
-        if not self.can_spend(n):
-            return False
-        self.spend(n)
-        return True
-
-
 class RuntimeGuard:
     """Tracks elapsed time and signals when the runtime budget is exhausted."""
 

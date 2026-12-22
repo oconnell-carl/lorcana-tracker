@@ -520,7 +520,11 @@ def test_fetch_pages_phase1_coverage_and_budget_properties(
                     return resp
                 return {"data": []}
 
-        budget = targeted_snapshot.Budget(budget_limit)
+        budget = database.SharedDailyBudget(
+            budget_limit,
+            daily_limit=budget_limit,
+            usage_date="2026-12-15",
+        )
         stats: dict[str, int] = {"cards_stored": 0, "snapshots_stored": 0}
         runtime = targeted_snapshot.RuntimeGuard(60)
         batch = targeted_snapshot._fetch_pages(

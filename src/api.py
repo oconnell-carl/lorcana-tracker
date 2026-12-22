@@ -141,7 +141,7 @@ class CardmarketAPI:
         elif r.status_code == 429:
             retry_guard = getattr(self, "retry_guard", None)
             if retry_guard is not None and not retry_guard():
-                raise BudgetExhaustedError("daily RapidAPI call budget reached before 429 retry")
+                raise BudgetExhaustedError("RapidAPI call budget reached before 429 retry")
             log.warning("Rate limited by RapidAPI (429), waiting 60s...")
             time.sleep(60)
             try:

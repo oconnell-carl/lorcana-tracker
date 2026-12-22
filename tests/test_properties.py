@@ -5,10 +5,11 @@ import pathlib
 from datetime import date, timedelta
 from typing import Any
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from src import api as api_mod
-from src import database, enrich_subtitles, market_report, sealed_snapshot, targeted_snapshot
+from src import database, enrich_subtitles, market_report, targeted_snapshot
 
 POSITIVE_PRICE = st.floats(
     min_value=0.01, max_value=9999.0, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -204,21 +205,40 @@ def test_parse_card_identifier_never_raises(raw: str) -> None:
     assert set_num is None or isinstance(set_num, (int, str))
 
 
-@settings(max_examples=100)
+@settings(max_examples=100, deadline=None)
 @given(
     limit=st.integers(min_value=0, max_value=200),
+    daily_limit=st.integers(min_value=0, max_value=200),
     spends=st.lists(st.integers(min_value=1, max_value=20), max_size=20),
 )
-def test_budget_never_negative_remaining(limit: int, spends: list[int]) -> None:
-    for budget_cls in (targeted_snapshot.Budget, sealed_snapshot.Budget):
-        budget = budget_cls(limit)
-        for cost in spends:
-            expected_can = budget.used + cost <= limit
-            assert budget.can_spend(cost) is expected_can
-            if expected_can:
-                budget.spend(cost)
-            assert budget.remaining() >= 0
-            assert budget.used <= limit
+def test_budget_never_negative_remaining(
+    tmp_path_factory: pytest.TempPathFactory,
+    limit: int,
+    daily_limit: int,
+    spends: list[int],
+) -> None:
+    db_file = tmp_path_factory.mktemp("budget_prop") / "prices.db"
+    prev_db = database.DB_PATH
+    database.DB_PATH = str(db_file)
+    try:
+        database.init_db()
+        for persist, usage_date in ((False, "2026-12-15"), (True, "2026-12-16")):
+            budget = database.SharedDailyBudget(
+                limit,
+                daily_limit=daily_limit,
+                usage_date=usage_date,
+                persist=persist,
+            )
+            for cost in spends:
+                expected_can = budget.used + cost <= limit and budget.daily_used() + cost <= daily_limit
+                assert budget.can_spend(cost) is expected_can
+                assert budget.try_spend(cost) is expected_can
+                assert budget.remaining() >= 0
+                assert budget.daily_remaining() >= 0
+                assert budget.used <= limit
+                assert budget.daily_used() <= daily_limit
+    finally:
+        database.DB_PATH = prev_db
 
 
 @settings(max_examples=100)
