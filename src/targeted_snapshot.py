@@ -83,32 +83,6 @@ def _is_secondary_rarity(rarity: str | None) -> bool:
     return _normalize_rarity(rarity) in _SECONDARY_RARITIES_NORM
 
 
-class Budget:
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.used = 0
-
-    def can_spend(self, n: int = 1) -> bool:
-        return self.used + n <= self.limit
-
-    def remaining(self) -> int:
-        return max(0, self.limit - self.used)
-
-    def spend(self, n: int = 1) -> None:
-        self.used += n
-        if self.used >= self.limit:
-            log.warning("API call budget reached (%d/%d)", self.used, self.limit)
-
-    def try_spend(self, n: int = 1) -> bool:
-        if not self.can_spend(n):
-            return False
-        self.spend(n)
-        return True
-
-
-BudgetLike = Budget | database.SharedDailyBudget
-
-
 class RuntimeGuard:
     """Tracks elapsed time and signals when the runtime budget is exhausted."""
 
@@ -291,7 +265,7 @@ def _fetch_pages(
     api: api_mod.CardmarketAPI,
     cm_id: int,
     pages: list[int],
-    budget: BudgetLike,
+    budget: database.SharedDailyBudget,
     set_id: int,
     today: str,
     stats: dict[str, int],
@@ -386,7 +360,7 @@ def _fetch_pages(
 
 def _refresh_sets(
     api: api_mod.CardmarketAPI,
-    budget: BudgetLike,
+    budget: database.SharedDailyBudget,
     runtime: RuntimeGuard,
     dry_run: bool = False,
 ) -> int:

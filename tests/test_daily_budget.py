@@ -504,7 +504,10 @@ def test_http_429_retry_consumes_shared_budget_and_blocks_at_ceiling(
     api.client = httpx.Client(transport=httpx.MockTransport(blocked_handler))
     budget_day2 = database.SharedDailyBudget(10, daily_limit=100, usage_date="2026-12-15")
 
-    with pytest.raises(api_mod.BudgetExhaustedError):
+    with pytest.raises(
+        api_mod.BudgetExhaustedError,
+        match=r"^RapidAPI call budget reached before 429 retry$",
+    ):
         with api.with_retry_guard(budget_day2.try_spend):
             assert budget_day2.try_spend(1) is True
             api._get("/lorcana/products")
@@ -514,6 +517,37 @@ def test_http_429_retry_consumes_shared_budget_and_blocks_at_ceiling(
     assert sleep_calls == []
     assert budget_day2.used == 1
     assert database.get_daily_api_usage("2026-12-15") == 100
+
+    run_blocked_calls = 0
+
+    def run_blocked_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal run_blocked_calls
+        run_blocked_calls += 1
+        return httpx.Response(429, request=request, text="rate limited")
+
+    api.client = httpx.Client(transport=httpx.MockTransport(run_blocked_handler))
+    run_limited_budget = database.SharedDailyBudget(1, daily_limit=100, usage_date="2026-12-16")
+
+    with pytest.raises(
+        api_mod.BudgetExhaustedError,
+        match=r"^RapidAPI call budget reached before 429 retry$",
+    ):
+        with api.with_retry_guard(run_limited_budget.try_spend):
+            assert run_limited_budget.try_spend(1) is True
+            api._get("/lorcana/products")
+
+    assert api.retry_guard is None
+    assert run_blocked_calls == 1
+    assert sleep_calls == []
+    assert run_limited_budget.used == 1
+    assert database.get_daily_api_usage("2026-12-16") == 1
+
+
+def test_collectors_have_no_legacy_budget_helpers() -> None:
+    assert not hasattr(snapshot, "Budget")
+    assert not hasattr(targeted_snapshot, "Budget")
+    assert not hasattr(targeted_snapshot, "BudgetLike")
+    assert not hasattr(sealed_snapshot, "Budget")
 
 
 def test_snapshot_accounts_every_paginated_page_individually(
